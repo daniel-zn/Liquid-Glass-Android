@@ -631,6 +631,16 @@ open class LiquidGlassView @JvmOverloads constructor(
     private var fpsFrameCount = 0
     private var measuredFps = 0
 
+    /** The recording this was last drawn with (a [BackdropNode], API 31+), null if with none: a CPU capture is pixels. */
+    private var behind: Any? = null
+    private val watch = RedrawWatch(::behindChanged, ::invalidate)
+
+    private fun behindChanged(view: View): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        val source = glassBackdropSource ?: return false
+        return (behind as? BackdropNode)?.sourceChanged(source, view) == true
+    }
+
     // ✅ API 31+ 全 GPU 模糊渲染器（延迟创建）
     private var hardwareBlur: HardwareBackdropBlur? = null
 
@@ -906,6 +916,8 @@ open class LiquidGlassView @JvmOverloads constructor(
 
         if (!glassOnly) backdropVersion++  // the framework asked (shown again, laid out)
         glassOnly = false
+        watch.onDrawn()
+        behind = null
         if (width <= 0 || height <= 0) return
 
         // ✅ 实测帧率统计（每秒结算一次）
@@ -1172,7 +1184,10 @@ open class LiquidGlassView @JvmOverloads constructor(
         // 向外折射时录制区要盖住折射的最大采样距离（按压时多出的 60% 不算，越界由采样安全区兜底）
         val ok = renderer.draw(canvas, this, params, GlassGeometry.lensMargin(radius, GlassGeometry.reach(params)))
 
-        if (ok) publishStats("GPU Lens", startNs)
+        if (ok) {
+            behind = renderer.backdrop
+            publishStats("GPU Lens", startNs)
+        }
         return ok
     }
 
@@ -1370,7 +1385,10 @@ open class LiquidGlassView @JvmOverloads constructor(
         val effectiveRadius = if (enableBackdropBlur) blurRadius else 0f
         val ok = renderer.draw(canvas, this, effectiveRadius, saturation, clipPath, aberrationParams)
 
-        if (ok) publishStats(if (aberrationParams != null) "GPU Blur+CA" else "GPU Blur", startNs)
+        if (ok) {
+            behind = renderer.backdrop
+            publishStats(if (aberrationParams != null) "GPU Blur+CA" else "GPU Blur", startNs)
+        }
         return ok
     }
 
@@ -1659,6 +1677,7 @@ open class LiquidGlassView @JvmOverloads constructor(
             pendingBackdropSourceId = 0
         }
         registerBackdropScrollListener()
+        watch.start(this)
         (backdropUnderlay as? GlassAttachable)?.attach(this)
 
         // 重新挂载后所有缓存已被清空，标记脏并重启重绘
@@ -1684,6 +1703,8 @@ open class LiquidGlassView @JvmOverloads constructor(
 
         // 解绑背景来源的滚动监听（backdropSource 引用保留，重新挂载后自动恢复）
         unregisterBackdropScrollListener()
+        watch.stop()
+        behind = null
         (backdropUnderlay as? GlassAttachable)?.detach(this)
 
         // 清理透镜渲染器

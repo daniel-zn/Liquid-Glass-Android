@@ -37,6 +37,10 @@
 package com.danielzn.liquidglass
 
 import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableContainer
+import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.view.SurfaceView
 import android.view.View
@@ -67,6 +71,70 @@ internal class BackdropCapture {
             source.getLocationOnScreen(sourceLocation)
             out[0] = GlassGeometry.unscaledOrigin(out[0], glass.scaleX, glass.pivotX) - sourceLocation[0]
             out[1] = GlassGeometry.unscaledOrigin(out[1], glass.scaleY, glass.pivotY) - sourceLocation[1]
+        }
+
+        /**
+         * Whether the glass in [source], which doesn't contain [glass], has to be left out of its backdrop: it comes
+         * after [glass] and may record that itself, or [source] is hidden, so that nothing keeps its glass up to date.
+         */
+        fun isPlain(source: View, glass: View): Boolean = !source.isShown || isAfter(source, glass)
+
+        /** Whether [source] comes after [glass] in their view tree. */
+        private fun isAfter(source: View, glass: View): Boolean {
+            var a: View = source
+            var b: View = glass
+            var da = level(a)
+            var db = level(b)
+            if (da > db && ancestor(a, da - db) === b) return true
+            while (da > db) { a = a.parent as View; da-- }
+            while (db > da) { b = b.parent as View; db-- }
+            while (a.parent !== b.parent) {
+                a = a.parent as? View ?: return false
+                b = b.parent as? View ?: return false
+            }
+            val parent = a.parent as? ViewGroup ?: return false
+            return parent.indexOfChild(a) > parent.indexOfChild(b)
+        }
+
+        private fun level(view: View): Int {
+            var n = 0
+            var p = view.parent
+            while (p is View) { n++; p = p.parent }
+            return n
+        }
+
+        private fun ancestor(view: View, up: Int): View {
+            var v = view
+            repeat(up) { v = v.parent as View }
+            return v
+        }
+
+        private fun isGlass(view: View) =
+            view is GlassSurface || view is ScrollEdgeBlurView || view.background is GlassSurface || glassOf(view).isNotEmpty()
+
+        /** The glass that [view] itself draws, also within container drawables (a selector, layers, an inset). */
+        private fun glassOf(view: View): List<GlassSurface> {
+            val own = when (view) {
+                is GlassSurface -> listOf(view)
+                is ScrollEdgeBlurView -> listOf(view.surface)
+                else -> emptyList()
+            }
+            return own + glassIn(view.background) + glassIn(view.foreground)
+        }
+
+        private fun glassIn(d: Drawable?): List<GlassSurface> = when (d) {
+            null -> emptyList()
+            is GlassSurface -> listOf(d)
+            is LayerDrawable -> (0 until d.numberOfLayers).flatMap { glassIn(d.getDrawable(it)) }
+            is DrawableContainer -> glassIn(d.current)
+            is DrawableWrapper -> glassIn(d.drawable)
+            else -> emptyList()
+        }
+
+        fun holdsGlass(view: View): Boolean {
+            if (isGlass(view)) return true
+            if (view is ViewGroup) for (i in 0 until view.childCount) if (holdsGlass(view.getChildAt(i))) return true
+            return false
         }
 
         /**
@@ -130,7 +198,7 @@ internal class BackdropCapture {
             drawLevel(canvas, source, glass)
         } else {
             // Nothing can be hidden here without a layout pass; the glass skips itself on a software canvas
-            drawContent(canvas, source, glass, inFrontToo = false)
+            drawContent(canvas, source, glass, inFrontToo = false, plain = false)
         }
     }
 
@@ -139,7 +207,7 @@ internal class BackdropCapture {
         // host 不是玻璃的祖先（同级/跨层级/跨 window 的背景来源）时为 null，
         // 这种情况没有重入风险，整棵照常画。
         val branch = childOnPathTo(host, glass)
-        drawContent(canvas, host, branch ?: glass, inFrontToo = branch != null)
+        drawContent(canvas, host, branch ?: glass, inFrontToo = branch != null, plain = branch == null && isPlain(host, glass))
         if (branch == null || branch === glass) return
 
         // 分支刚才被跳过了，这里单独补画（坐标取屏幕差，自带滚动/平移）
@@ -161,15 +229,19 @@ internal class BackdropCapture {
 
     /**
      * Draws [host] without [except]; with [inFrontToo], also without the children drawn after it (they
-     * are in front of the glass, not behind it). That keeps a glass's backdrop to what is really behind
-     * it, and makes cycles impossible: glass only ever records glass behind it, never the other way
-     * round (two glass views in one window that recorded each other's nodes overflowed the
-     * RenderThread's stack in prepareTree).
+     * are in front of the glass, not behind it). That keeps a glass's backdrop to what is really behind it.
+     * [plain]: a source that itself comes after the glass, or is hidden, is drawn without any glass in it ([isPlain]).
+     *
+     * So glass only ever records glass that comes before it in the view tree, never the other way round, and as
+     * long as no recording outlives the order it was made for ([RedrawWatch]) they cannot form a circle (two
+     * glass views that recorded each other overflowed the RenderThread's stack in prepareTree).
      *
      * SurfaceViews are left out (see [draw]), and inside another glass's recording so is all other glass
      * among [host]'s direct children; 不往容器里钻，原因见类注释。
      */
-    private fun drawContent(canvas: Canvas, host: View, except: View, inFrontToo: Boolean) {
+    private fun drawContent(canvas: Canvas, host: View, except: View, inFrontToo: Boolean, plain: Boolean) {
+        // Its background can't be left out: the view keeps it in a node of its own, which it fills again when it draws
+        if (plain && glassIn(host.background).isNotEmpty()) return
         val restoreTo = hidden.size
         val save = canvas.save()
         // 公开的 View.draw(Canvas) 不带滚动偏移（框架是在 updateDisplayListIfDirty
@@ -182,22 +254,23 @@ internal class BackdropCapture {
                 val child = host.getChildAt(i)
                 if (child === except) {
                     front = inFrontToo
-                } else if (front || child is SurfaceView || (depth > 0 && isGlass(child))) {
+                } else if (front || child is SurfaceView || (depth > 0 && isGlass(child)) || (plain && holdsGlass(child))) {
                     hide(child)
                 }
             }
         }
         depth++
+        val own = if (plain) glassOf(host).filter { !it.glassCapturing } else emptyList()
+        for (glass in own) glass.glassCapturing = true  // it doesn't draw then
         try {
             host.draw(canvas)
         } finally {
+            for (glass in own) glass.glassCapturing = false
             depth--
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) restore(restoreTo)
             canvas.restoreToCount(save)
         }
     }
-
-    private fun isGlass(view: View) = view is GlassSurface || view.background is GlassSurface
 
     /**
      * [host] 的直接子级里通往 [descendant] 的那一个；

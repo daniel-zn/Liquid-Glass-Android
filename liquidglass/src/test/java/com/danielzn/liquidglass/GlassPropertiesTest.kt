@@ -179,6 +179,9 @@ class GlassPropertiesTest {
             }
             val first = records { s.shot() }
             assertTrue("round $round: $first recordings for $count glass views", first <= 6 * count)
+            // Glass first drawn within another's recording is recorded once more, on its own
+            val more = records { repeat(3) { s.shot() } }
+            assertTrue("round $round: $more more", more <= count)
             assertEquals("round $round: and then it rests", 0, records { s.shot(); s.shot() })
         }
     }

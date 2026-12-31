@@ -80,10 +80,20 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
     }
     private val scrimPaint = Paint()
 
-    private val surface = object : GlassSurface {
+    internal val surface: GlassSurface = object : GlassSurface {
         override val glassBackdropSource: View? get() = parent as? View
         override val glassUnderlay: BackdropUnderlay? get() = null
         override var glassCapturing = false
+    }
+
+    /** Drawn with [weak] and [strong] last time (they are recorded alike), not with the fallback. */
+    private var blurred = false
+    private val watch = RedrawWatch(::behindChanged, ::invalidate)
+
+    private fun behindChanged(view: View): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !blurred) return false
+        val source = parent as? View ?: return false
+        return (strong as? BackdropNode)?.sourceChanged(source, view) == true
     }
 
     private var boundScrollView: View? = null
@@ -114,10 +124,13 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        watch.start(this)
         boundScrollView?.viewTreeObserver?.addOnScrollChangedListener(scrollListener)
     }
 
     override fun onDetachedFromWindow() {
+        watch.stop()
+        blurred = false
         boundScrollView?.viewTreeObserver?.takeIf { it.isAlive }
             ?.removeOnScrollChangedListener(scrollListener)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -136,8 +149,10 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (width <= 0 || height <= 0) return
         if (surface.glassCapturing) return
+        watch.onDrawn()
+        blurred = false
+        if (width <= 0 || height <= 0) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             canvas.isHardwareAccelerated &&
@@ -166,6 +181,7 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
         val s = (strong as? BackdropNode) ?: BackdropNode().also { strong = it }
         drawBlur(canvas, w, source, maxBlurRadius * 0.35f, maskPaintWide)
         drawBlur(canvas, s, source, maxBlurRadius, maskPaintNarrow)
+        blurred = true
         return true
     }
 

@@ -366,7 +366,7 @@ internal class GlassLensRenderer {
         val convex: Boolean = false
     )
 
-    private val backdrop = BackdropNode()
+    val backdrop = BackdropNode()
     private val renderNode = backdrop.node
 
     /**
@@ -397,10 +397,6 @@ internal class GlassLensRenderer {
     /** AGSL 编译失败（个别设备驱动问题）时为 false，调用方应回退旧管线 */
     val isAvailable: Boolean
         get() = !shaderBroken
-
-    /** Whether [source] now draws other views behind [glass] than in the last recording. */
-    fun sourceChanged(source: View, glass: View): Boolean =
-        backdrop.sourceChanged(source, glass)
 
     /** Draws lens glass over the whole of [glassView]; see the general [draw]. */
     fun <T> draw(canvas: Canvas, glassView: T, params: LensParams, margin: Int): Boolean where T : View, T : GlassSurface =

@@ -9,17 +9,20 @@ import android.view.ViewGroup
  * changes: at every level from the source down to the glass the size, the scroll position, and which children
  * are drawn. What the children themselves show is not part of it, the recording refers to them.
  */
-internal class SourceSnapshot {
+internal class SourceSnapshot(private val places: Boolean = true) {
     private var then = IntArray(32)
     private var now = IntArray(32)
     private var size = 0
     private var last = -1
 
-    /** Takes a new snapshot; whether it differs from the last one. */
+    /** The last recording was made within another one, where the glass beside this is left out ([BackdropCapture]). */
+    val partial: Boolean get() = last > 0 && then[0] != 0
+
+    /** Takes a new snapshot; whether it differs from the last one. A complete recording also does within another. */
     fun update(source: View, glass: View): Boolean {
         take(source, glass)
-        var same = size == last
-        var i = 0
+        var same = size == last && then[0] <= now[0]
+        var i = 1
         while (same && i < size) {
             same = now[i] == then[i]
             i++
@@ -47,7 +50,7 @@ internal class SourceSnapshot {
 
     private fun take(source: View, glass: View) {
         size = 0
-        add(if (BackdropCapture.isRecording) 1 else 0)
+        add(if (places && BackdropCapture.isRecording) 1 else 0)
         var branch: View = glass
         var host = glass.parent
         while (host is View && branch !== source) {
@@ -57,19 +60,29 @@ internal class SourceSnapshot {
             if (host === source) return
             host = host.parent
         }
-        // The glass is not inside the source: only the source itself counts
+        // The glass is not inside the source: only the source itself counts, and whether its glass is drawn
         size = 1
+        val plain = BackdropCapture.isPlain(source, glass)
+        add(if (plain) 1 else 0)
         level(source, null)
+        if (plain && source is ViewGroup) {
+            for (i in 0 until source.childCount) add(if (BackdropCapture.holdsGlass(source.getChildAt(i))) 1 else 0)
+        }
     }
 
     private fun level(host: View, branch: View?) {
-        add(host.width)
-        add(host.height)
-        add(host.scrollX)
-        add(host.scrollY)
-        if (branch != null) {
-            add(branch.x.toRawBits())
-            add(branch.y.toRawBits())
+        // Its background is in the recording, by reference: a former one would bring back what lay behind it then
+        add(System.identityHashCode(host))
+        add(System.identityHashCode(host.background))
+        if (places) {
+            add(host.width)
+            add(host.height)
+            add(host.scrollX)
+            add(host.scrollY)
+            if (branch != null) {
+                add(branch.x.toRawBits())
+                add(branch.y.toRawBits())
+            }
         }
         if (host !is ViewGroup) return
         for (i in 0 until host.childCount) {

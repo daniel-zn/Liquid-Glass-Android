@@ -26,6 +26,7 @@ internal object SharedBackdrop {
         /** Of the node's pixels to the source's; the finest any control on the panel asked for. */
         var scale = 0f
         val snapshot = SourceSnapshot()
+        val views = SourceSnapshot(places = false)
         var underlay: WeakReference<BackdropUnderlay>? = null
         var underlayV = 0
         var drawnAt = 0L
@@ -61,8 +62,10 @@ internal object SharedBackdrop {
         val sized = e.w == source.width && e.h == source.height && e.scale >= scale
         // The panel is sliding or fading in (or out): keep the last recording until it settles, instead of
         // recording it again on every frame of the motion. Its controls refract a picture a few pixels off.
+        // Of other views it can't be kept: see RedrawWatch.
         val moving = anchor.translationX != 0f || anchor.translationY != 0f || anchor.alpha < 1f
-        if (moving && sized) return e
+        val others = e.views.update(source, anchor)
+        if (moving && sized && !others) return e
         BackdropCapture.offset(anchor, source, offset)
         val uv = underlay?.underlayVersion ?: 0
         val views = e.snapshot.update(source, anchor)

@@ -75,7 +75,7 @@ internal class HardwareBackdropBlur {
         val blueOffset: Float
     )
 
-    private val backdrop = BackdropNode()
+    val backdrop = BackdropNode()
 
     /** 调试用 API 级别钳制（见 LiquidGlassView.debugApiLevelCap；影响 vibrancy 选择） */
     var debugApiLevelCap: Int = Int.MAX_VALUE

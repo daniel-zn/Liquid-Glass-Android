@@ -53,10 +53,24 @@ class WindowBackdrop @JvmOverloads constructor(
     }
 
     private var observing: ViewTreeObserver? = null
+    private var watched: View? = null
+    private val shownAgain = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            observe()
+            dirty = true
+            schedule()
+        }
+        override fun onViewDetachedFromWindow(v: View) {}
+    }
 
-    /** Listens to the window's draws; its observer is another one after the decor was attached (again). */
+    /** Listens to the window's draws; its observer is another one each time the window is shown. */
     private fun observe() {
-        val o = decor?.viewTreeObserver ?: return
+        val d = decor ?: return
+        if (watched == null) {
+            watched = d
+            d.addOnAttachStateChangeListener(shownAgain)
+        }
+        val o = d.viewTreeObserver
         if (o === observing || !o.isAlive) return
         o.removeOnDrawListener(onDraw)    // the old observer's listeners may have moved into this one
         o.addOnDrawListener(onDraw)
@@ -111,6 +125,8 @@ class WindowBackdrop @JvmOverloads constructor(
     override fun release() {
         decor?.viewTreeObserver?.let { if (it.isAlive) it.removeOnDrawListener(onDraw) }
         observing = null
+        watched?.removeOnAttachStateChangeListener(shownAgain)
+        watched = null
         super.release()
     }
 }

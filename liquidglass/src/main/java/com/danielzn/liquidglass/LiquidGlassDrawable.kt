@@ -64,13 +64,26 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     var backdropUnderlay: BackdropUnderlay? = null
         set(value) {
             if (field === value) return
-            val h = host
-            if (h != null) (field as? GlassAttachable)?.detach(h)
+            join(null)
             if (Build.VERSION.SDK_INT >= 33) (field as? GlassRimOverlay)?.remove(this)
             field = value
-            if (h != null && h.isAttachedToWindow) (value as? GlassAttachable)?.attach(h)
+            host?.let {
+                if (trackedHost !== it) track(it)
+                if (it.isAttachedToWindow) join(it)
+            }
             invalidateSelf()
         }
+
+    /** The host that [backdropUnderlay] knows of: where this glass is drawn, null while it isn't. */
+    private var joined: View? = null
+
+    private fun join(h: View?) {
+        if (joined === h) return
+        val underlay = backdropUnderlay as? GlassAttachable
+        joined?.let { underlay?.detach(it) }
+        joined = h
+        if (h != null) underlay?.attach(h)
+    }
 
     /** Re-record when the host moves on screen (default true). */
     var tracksPosition: Boolean = true
@@ -105,20 +118,19 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     private val hostLoc = IntArray(2)
     private val lastPosition = IntArray(6)
     private val nowPosition = IntArray(6)
-    private val preDraw = ViewTreeObserver.OnPreDrawListener {
-        val h = trackedHost
-        if (h != null && tracksPosition && h.isShown) checkMoved(h)
-        true
-    }
+    private val watch = RedrawWatch(::changed, ::invalidateSelf)
+
+    /** The recording this was last drawn with (a [BackdropNode], API 31+), null if with none. */
+    private var behind: Any? = null
     private val attachListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) {
-            v.viewTreeObserver.addOnPreDrawListener(preDraw)
-            (backdropUnderlay as? GlassAttachable)?.attach(v)
+            watch.start(v)
+            if (host === v) join(v)
         }
 
         override fun onViewDetachedFromWindow(v: View) {
-            v.viewTreeObserver.removeOnPreDrawListener(preDraw)
-            (backdropUnderlay as? GlassAttachable)?.detach(v)
+            watch.stop()
+            join(null)
             releaseLens()
         }
     }
@@ -171,7 +183,8 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
 
     override fun draw(canvas: Canvas) {
         if (glassCapturing) return
-        redrawPending = false
+        watch.onDrawn()
+        behind = null
         val h = host
         preparing = true
         try {
@@ -180,6 +193,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
             preparing = false
         }
         if (h != null && trackedHost !== h) track(h)
+        if (h != null && h.isAttachedToWindow) join(h)
         val b = bounds
         if (b.isEmpty) return
         // Live video glass drawn here, in the window: only the rim, one shader over the current picture.
@@ -225,6 +239,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
         val b = bounds
         val p = currentParams(b.width(), b.height(), h.resources.displayMetrics.density)
         return renderer.draw(canvas, h, this, b.left, b.top, b.width(), b.height(), p, GlassGeometry.lensMargin(p.blurRadius, GlassGeometry.reach(p)))
+            .also { if (it) behind = renderer.backdrop }
     }
 
     private val windowLoc = IntArray(2)
@@ -272,10 +287,13 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
         }
     }
 
-    /** Hidden by its container (a StateListDrawable switching to the focused look): leave the overlay layer. */
+    /** Hidden with its host, by its container (a StateListDrawable switching to the focused look), or replaced: nothing is copied for it. */
     override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
         val changed = super.setVisible(visible, restart)
-        if (!visible && Build.VERSION.SDK_INT >= 33) (backdropUnderlay as? GlassRimOverlay)?.remove(this)
+        if (!visible) {
+            join(null)
+            if (Build.VERSION.SDK_INT >= 33) (backdropUnderlay as? GlassRimOverlay)?.remove(this)
+        }
         return changed
     }
 
@@ -321,6 +339,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     private fun releaseLens() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) (lens as? GlassLensRenderer)?.release()
         lens = null
+        behind = null
     }
 
     /**
@@ -345,24 +364,18 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
 
     private fun rememberPosition(h: View) = position(h, lastPosition)
 
-    /**
-     * The redraw asked for hasn't come yet. Glass scrolled out of its container isn't drawn at all: asking again
-     * at every frame would keep the window drawing for ever, and once is enough to be drawn when it is back.
-     */
-    private var redrawPending = false
-
-    private fun checkMoved(h: View) {
-        if (redrawPending) return
-        position(h, nowPosition)
-        if (nowPosition.contentEquals(lastPosition) && !viewsChanged(h)) return
-        redrawPending = true
-        invalidateSelf()
+    private fun changed(h: View): Boolean {
+        if (tracksPosition) {
+            position(h, nowPosition)
+            if (!nowPosition.contentEquals(lastPosition)) return true
+        }
+        return viewsChanged(h)
     }
 
     /** The source got, lost, showed or hid a view behind the glass. */
     private fun viewsChanged(h: View): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
         val source = glassBackdropSource ?: return false
-        return (lens as? GlassLensRenderer)?.sourceChanged(source, h) == true
+        return (behind as? BackdropNode)?.sourceChanged(source, h) == true
     }
 }

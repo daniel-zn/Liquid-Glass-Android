@@ -105,6 +105,8 @@ internal class BackdropNode {
         } else {
             node.record(w, h) { drawBackdrop(it, hostView, surface, source, margin, scale) }
         }
+        // Good enough there, but this glass itself now refers to it too: once more, on its own
+        if (snapshot.partial) hostView.invalidate()
         return true
     }
 
