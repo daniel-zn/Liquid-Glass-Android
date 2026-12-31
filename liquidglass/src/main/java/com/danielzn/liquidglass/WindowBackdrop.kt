@@ -47,7 +47,35 @@ class WindowBackdrop @JvmOverloads constructor(
         dirty = false
         GlassStats.windowCopies++
     }
+
+    override fun onCopyFailed() {
+        dirty = true
+    }
+
     private var observing: ViewTreeObserver? = null
+    private var watched: View? = null
+    private val shownAgain = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            observe()
+            dirty = true
+            schedule()
+        }
+        override fun onViewDetachedFromWindow(v: View) {}
+    }
+
+    /** Listens to the window's draws; its observer is another one each time the window is shown. */
+    private fun observe() {
+        val d = decor ?: return
+        if (watched == null) {
+            watched = d
+            d.addOnAttachStateChangeListener(shownAgain)
+        }
+        val o = d.viewTreeObserver
+        if (o === observing || !o.isAlive) return
+        o.removeOnDrawListener(onDraw)    // the old observer's listeners may have moved into this one
+        o.addOnDrawListener(onDraw)
+        observing = o
+    }
 
     init {
         framesPerSecond = 5f
@@ -80,10 +108,7 @@ class WindowBackdrop @JvmOverloads constructor(
 
     override fun attach(glass: View) {
         (under as? GlassAttachable)?.attach(glass)
-        val d = decor
-        if (observing == null && d != null && d.viewTreeObserver.isAlive) {
-            observing = d.viewTreeObserver.also { it.addOnDrawListener(onDraw) }
-        }
+        observe()
         super.attach(glass)
     }
 
@@ -98,8 +123,10 @@ class WindowBackdrop @JvmOverloads constructor(
     }
 
     override fun release() {
-        observing?.let { if (it.isAlive) it.removeOnDrawListener(onDraw) }
+        decor?.viewTreeObserver?.let { if (it.isAlive) it.removeOnDrawListener(onDraw) }
         observing = null
+        watched?.removeOnAttachStateChangeListener(shownAgain)
+        watched = null
         super.release()
     }
 }

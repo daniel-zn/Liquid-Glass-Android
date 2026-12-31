@@ -50,9 +50,11 @@ class GlassRimOverlay(
         var left = 0f        // the glass's bounds in its host
         var top = 0f
         var ownAlpha = 1f    // the drawable's own alpha
+        var shown = false
     }
 
     private val entries = ArrayList<Entry>()
+    /** Read by the GL thread after [version], so a change it hasn't drawn yet always shows in the version. */
     @Volatile internal var panes: Array<Pane> = emptyArray(); private set
     /** Bumped whenever [panes] or the layer change. */
     @Volatile var version = 0; private set
@@ -276,7 +278,10 @@ class GlassRimOverlay(
         if (e == null) {
             e = Entry(key, WeakReference(host), Pane(0f, 0f, w, h, p, 0f))
             entries.add(e)
-        } else e.pane = Pane(e.pane.x, e.pane.y, w, h, p, e.pane.alpha)
+        } else {
+            val old = e.pane
+            if (old.w != w || old.h != h || old.p != p) e.pane = Pane(old.x, old.y, w, h, p, old.alpha)
+        }
         e.left = left
         e.top = top
         e.ownAlpha = ownAlpha
@@ -305,7 +310,7 @@ class GlassRimOverlay(
     private val hostLoc = IntArray(2)
 
     /** Where the glass is and how opaque, now: its host's place in the window and every ancestor's alpha. */
-    private fun follow(e: Entry, h: View): Boolean {
+    private fun follow(e: Entry, h: View) {
         h.getLocationInWindow(hostLoc)
         val x = hostLoc[0] + e.left - originX
         val y = hostLoc[1] + e.top - originY
@@ -316,9 +321,7 @@ class GlassRimOverlay(
             v = v.parent as? View
         }
         val p = e.pane
-        if (x == p.x && y == p.y && a == p.alpha) return false
-        e.pane = Pane(x, y, p.w, p.h, p.p, a)
-        return true
+        if (x != p.x || y != p.y || a != p.alpha) e.pane = Pane(x, y, p.w, p.h, p.p, a)
     }
 
     /**
@@ -326,19 +329,23 @@ class GlassRimOverlay(
      * list), so the layer follows fades, slides and scrolling frame by frame.
      */
     fun refresh() {
-        for (e in entries) e.host.get()?.let { if (shown(e)) follow(e, it) }
+        val drawn = panes
         var n = 0
-        for (e in entries) if (shown(e)) n++
-        val next = arrayOfNulls<Pane>(n)
-        var i = 0
-        for (e in entries) if (shown(e)) next[i++] = e.pane
-        @Suppress("UNCHECKED_CAST")
-        val arr = next as Array<Pane>
-        val slotsChanged = refreshSlots()
-        if (!same(arr, panes) || slotsChanged) {
-            panes = arr
-            changed()
+        var changed = refreshSlots()
+        for (i in entries.indices) {
+            val e = entries[i]
+            val h = e.host.get()
+            e.shown = h != null && h.isAttachedToWindow && h.isShown && h.windowVisibility == View.VISIBLE
+            if (!e.shown) continue
+            follow(e, h!!)
+            if (n >= drawn.size || drawn[n] !== e.pane) changed = true
+            n++
         }
+        if (n == drawn.size && !changed) return
+        val shown = ArrayList<Pane>(n)
+        for (e in entries) if (e.shown) shown.add(e.pane)
+        panes = shown.toTypedArray()
+        changed()
         updateCrop()
     }
 
@@ -377,17 +384,6 @@ class GlassRimOverlay(
         SurfaceControl.Transaction().setCrop(sc, Rect(cropL, cropT, cropR, cropB)).apply()
     }
 
-    private fun shown(e: Entry): Boolean {
-        val h = e.host.get() ?: return false
-        return h.isAttachedToWindow && h.isShown && h.windowVisibility == View.VISIBLE
-    }
-
-    private fun same(a: Array<Pane>, b: Array<Pane>): Boolean {
-        if (a.size != b.size) return false
-        for (i in a.indices) if (a[i] !== b[i]) return false
-        return true
-    }
-
     private fun changed() {
         version++
         onChanged?.run()
@@ -423,13 +419,14 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
 
     private class Target(val surface: Surface, val egl: EGLSurface) {
         var drawnVersion = -1
-        var drawnEmpty = false
     }
 
     private val targets = HashMap<GlassRimOverlay, Target>()
+    /** A window copy's texture and which of its pictures is in it: one per source, overlays may share it. */
+    private class Copy(val tex: Int) { var version = 0 }
+
     private var program = 0
-    private var copyTex = 0
-    private val copyVersions = HashMap<GlassRimOverlay, Int>()
+    private val copies = HashMap<PixelCopyBackdrop, Copy>()
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val loc = HashMap<String, Int>()
 
@@ -455,17 +452,10 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
             t = Target(s, egl)
             targets[o] = t
         }
-        val panes = o.panes
         val v = o.version
-        // Waiting for a first picture (re-armed after a hand-back): always draw, so the callback comes.
-        val waiting = !o.firstFrameSeen
-        if (panes.isEmpty()) {
-            if (t.drawnEmpty && t.drawnVersion == v && !waiting) return false
-        } else if ((!newFrame || o.frozen || (newFrame && o.videoIntervalMs > 0 &&
-                SystemClock.elapsedRealtime() - o.lastPresentMs < o.videoIntervalMs)) &&
-            t.drawnVersion == v && !waiting) {
-            return false
-        }
+        val panes = o.panes
+        val newVideo = newFrame && panes.isNotEmpty() && !o.frozen
+        if (!due(!o.firstFrameSeen, t.drawnVersion != v, newVideo, SystemClock.elapsedRealtime() - o.lastPresentMs, o.videoIntervalMs)) return false
         val t0 = SystemClock.elapsedRealtimeNanos()
         EGL14.eglMakeCurrent(display, t.egl, t.egl, context)
         if (program == 0) build()
@@ -479,9 +469,9 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         drawSlots(o)
         if (panes.isNotEmpty()) drawPanes(o, panes, oesTex, texMatrix)
         EGL14.eglSwapBuffers(display, t.egl)
+        if (t.drawnVersion != v) prune()
         o.lastPresentMs = SystemClock.elapsedRealtime()
         t.drawnVersion = v
-        t.drawnEmpty = panes.isEmpty()
         val ms = (SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
         o.frames++
         o.meanMs += (ms - o.meanMs) / o.frames
@@ -496,12 +486,11 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
 
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var slotProgram = 0
-    /** Per moved picture: its texture (pictures are uploaded once). */
-    private val slotTex = HashMap<GlassRimOverlay.Moved, Int>()
+    private val slotLoc = HashMap<String, Int>()
+    private fun su(name: String): Int = slotLoc.getOrPut(name) { GLES20.glGetUniformLocation(slotProgram, name) }
 
-    private fun texFor(m: GlassRimOverlay.Moved): Int {
-        slotTex[m]?.let { return it }
-        val bmp = m.bitmap ?: return 0
+    /** A new texture, bound: linear, clamped. */
+    private fun newTexture(): Int {
         val tx = IntArray(1)
         GLES20.glGenTextures(1, tx, 0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tx[0])
@@ -509,9 +498,33 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-        slotTex[m] = tx[0]
         return tx[0]
+    }
+
+    /** Frees the textures of moved pictures and window copies that no overlay uses any more. */
+    private fun prune() {
+        if (slotTex.isNotEmpty()) slotTex.entries.removeAll { e ->
+            val used = targets.keys.any { o -> (0 until GlassRimOverlay.SLOTS).any { o.slotMoved(it) === e.key } }
+            if (!used) GLES20.glDeleteTextures(1, intArrayOf(e.value), 0)
+            !used
+        }
+        if (copies.isNotEmpty()) copies.entries.removeAll { e ->
+            val used = targets.keys.any { it.windowCopy === e.key }
+            if (!used) GLES20.glDeleteTextures(1, intArrayOf(e.value.tex), 0)
+            !used
+        }
+    }
+
+    /** Per moved picture: its texture (pictures are uploaded once). */
+    private val slotTex = HashMap<GlassRimOverlay.Moved, Int>()
+
+    private fun texFor(m: GlassRimOverlay.Moved): Int {
+        slotTex[m]?.let { return it }
+        val bmp = m.bitmap ?: return 0
+        val tex = newTexture()
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        slotTex[m] = tex
+        return tex
     }
 
     /** Premultiplied colour of a solid moved view at its alpha. */
@@ -527,13 +540,14 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         for (i in 0 until GlassRimOverlay.SLOTS) if (o.slotPass(i) && (o.slotMoved(i)?.alpha ?: 0f) > 0.001f) any = true
         if (!any) return
         if (slotProgram == 0) {
+            slotLoc.clear()
             slotProgram = link("attribute vec2 aPos; uniform vec4 uRect; uniform vec2 uSurf; varying vec2 vUv; void main() { vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5); vec2 px = uRect.xy + vUv * uRect.zw; gl_Position = vec4(px.x / uSurf.x * 2.0 - 1.0, 1.0 - px.y / uSurf.y * 2.0, 0.0, 1.0); }",
                 "precision mediump float; uniform sampler2D uTexS; uniform float uIsColor; uniform vec4 uColor; uniform float uA; varying vec2 vUv; void main() { gl_FragColor = uIsColor > 0.5 ? uColor : texture2D(uTexS, vUv) * uA; }")
         }
         GLES20.glUseProgram(slotProgram)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(slotProgram, "uSurf"), o.surfaceW.toFloat(), o.surfaceH.toFloat())
+        GLES20.glUniform2f(su("uSurf"), o.surfaceW.toFloat(), o.surfaceH.toFloat())
         val aPos = GLES20.glGetAttribLocation(slotProgram, "aPos")
         GLES20.glEnableVertexAttribArray(aPos)
         full.position(0)
@@ -541,17 +555,17 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         for (i in 0 until GlassRimOverlay.SLOTS) {
             val m = o.slotMoved(i) ?: continue
             if (!o.slotPass(i) || m.alpha <= 0.001f) continue
-            GLES20.glUniform4f(GLES20.glGetUniformLocation(slotProgram, "uRect"), m.x, m.y, m.w, m.h)
+            GLES20.glUniform4f(su("uRect"), m.x, m.y, m.w, m.h)
             val isColor = m.bitmap == null
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(slotProgram, "uIsColor"), if (isColor) 1f else 0f)
+            GLES20.glUniform1f(su("uIsColor"), if (isColor) 1f else 0f)
             if (isColor) {
                 val c = colorOf(m)
-                GLES20.glUniform4f(GLES20.glGetUniformLocation(slotProgram, "uColor"), c[0], c[1], c[2], c[3])
+                GLES20.glUniform4f(su("uColor"), c[0], c[1], c[2], c[3])
             } else {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texFor(m))
-                GLES20.glUniform1i(GLES20.glGetUniformLocation(slotProgram, "uTexS"), 2)
-                GLES20.glUniform1f(GLES20.glGetUniformLocation(slotProgram, "uA"), m.alpha)
+                GLES20.glUniform1i(su("uTexS"), 2)
+                GLES20.glUniform1f(su("uA"), m.alpha)
             }
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
@@ -565,21 +579,21 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
             val on = m != null && m.alpha > 0.001f
             // Every sampler on a unit of its own, used or not (sampler2D and the video's external sampler
             // on one unit make the draw fail on some drivers).
-            GLES20.glUniform1i(u("uS${i}Tex"), 2 + i)
-            GLES20.glUniform1f(u("uS${i}On"), if (on) 1f else 0f)
+            GLES20.glUniform1i(u(SLOT_TEX[i]), 2 + i)
+            GLES20.glUniform1f(u(SLOT_ON[i]), if (on) 1f else 0f)
             if (!on) continue
             m!!
-            GLES20.glUniform4f(u("uS${i}Rect"), m.x, m.y, m.w.coerceAtLeast(1f), m.h.coerceAtLeast(1f))
+            GLES20.glUniform4f(u(SLOT_RECT[i]), m.x, m.y, m.w.coerceAtLeast(1f), m.h.coerceAtLeast(1f))
             val isColor = m.bitmap == null
-            GLES20.glUniform1f(u("uS${i}IsColor"), if (isColor) 1f else 0f)
+            GLES20.glUniform1f(u(SLOT_ISCOLOR[i]), if (isColor) 1f else 0f)
             if (isColor) {
                 val c = colorOf(m)
-                GLES20.glUniform4f(u("uS${i}Color"), c[0], c[1], c[2], c[3])
+                GLES20.glUniform4f(u(SLOT_COLOR[i]), c[0], c[1], c[2], c[3])
             } else {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE2 + i)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texFor(m))
-                GLES20.glUniform1i(u("uS${i}Tex"), 2 + i)
-                GLES20.glUniform1f(u("uS${i}A"), m.alpha)
+                GLES20.glUniform1i(u(SLOT_TEX[i]), 2 + i)
+                GLES20.glUniform1f(u(SLOT_A[i]), m.alpha)
             }
         }
     }
@@ -597,24 +611,16 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         GLES20.glUniform1i(u("uVideo"), 0)
         GLES20.glUniformMatrix4fv(u("uTex"), 1, false, texMatrix, 0)
-        val copy = o.windowCopy?.frame
-        if (copy != null) {
-            if (copyTex == 0) {
-                val tx = IntArray(1)
-                GLES20.glGenTextures(1, tx, 0)
-                copyTex = tx[0]
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, copyTex)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-            }
+        val source = o.windowCopy
+        val cv = source?.underlayVersion ?: 0    // before the picture: that is then at least as new
+        val copy = source?.frame
+        if (source != null && copy != null) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, copyTex)
-            val cv = o.windowCopy!!.underlayVersion
-            if (copyVersions[o] != cv) {
+            val c = copies.getOrPut(source) { Copy(newTexture()).also { it.version = cv - 1 } }
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, c.tex)
+            if (c.version != cv) {
                 GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, copy, 0)
-                copyVersions[o] = cv
+                c.version = cv
             }
             GLES20.glUniform1i(u("uCopy"), 1)
             GLES20.glUniform1f(u("uHasCopy"), 1f)
@@ -626,31 +632,31 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         }
         GLES20.glUniform4f(u("uVideoRect"), o.videoX, o.videoY, o.videoW.coerceAtLeast(1f), o.videoH.coerceAtLeast(1f))
         GLES20.glUniform1f(u("uSurfH"), o.surfaceH.toFloat())
-        GLES20.glUniform2f(u("uSurfSize"), o.surfaceW.toFloat(), o.surfaceH.toFloat())
         val aPos = GLES20.glGetAttribLocation(program, "aPos")
         GLES20.glEnableVertexAttribArray(aPos)
         val sw = o.surfaceW.toFloat()
         val sh = o.surfaceH.toFloat()
         for (pane in panes) {
             val p = pane.p
-            GLES20.glUniform2f(u("uOrigin"), pane.x, pane.y)
-            GLES20.glUniform2f(u("uSize"), pane.w, pane.h)
-            GLES20.glUniform4f(u("uShape"), p.lens1CX, p.lens1CY, p.lens1HW, p.lens1HH)
-            GLES20.glUniform4f(u("uRadii"), p.radius1TL, p.radius1TR, p.radius1BR, p.radius1BL)
-            GLES20.glUniform1f(u("uBevel"), p.bevel)
-            GLES20.glUniform1f(u("uRefract"), p.refract)
-            GLES20.glUniform1f(u("uFalloff"), p.falloff)
-            GLES20.glUniform1f(u("uRefractDir"), if (p.outward) 1f else -1f)
-            GLES20.glUniform1f(u("uDispersion"), p.dispersion)
-            GLES20.glUniform2f(u("uLight"), p.lightX, p.lightY)
-            GLES20.glUniform1f(u("uSpec"), p.spec)
-            GLES20.glUniform1f(u("uBandMax"), p.rimBandMax)
-            GLES20.glUniform1f(u("uSat"), p.saturation / 100f)
-            GLES20.glUniform1f(u("uDim"), p.dim)
-            GLES20.glUniform1f(u("uClear"), if (p.clearInterior) 1f else 0f)
-            GLES20.glUniform1f(u("uVeil"), p.clearVeil)
-            GLES20.glUniform1f(u("uConvex"), if (p.convex) 1f else 0f)
-            GLES20.glUniform1f(u("uAlpha"), pane.alpha)
+            GLES20.glUniform2f(u("origin"), pane.x, pane.y)
+            GLES20.glUniform2f(u("size"), pane.w, pane.h)
+            GLES20.glUniform4f(u("shape"), p.lens1CX, p.lens1CY, p.lens1HW, p.lens1HH)
+            GLES20.glUniform4f(u("radii"), p.radius1TL, p.radius1TR, p.radius1BR, p.radius1BL)
+            GLES20.glUniform1f(u("bevel"), p.bevel)
+            GLES20.glUniform1f(u("refractPx"), p.refract)
+            GLES20.glUniform1f(u("falloff"), p.falloff)
+            GLES20.glUniform1f(u("refractDir"), if (p.outward) 1f else -1f)
+            GLES20.glUniform1f(u("dispersion"), p.dispersion)
+            GLES20.glUniform2f(u("lightDir"), p.lightX, p.lightY)
+            GLES20.glUniform1f(u("specStrength"), p.spec)
+            GLES20.glUniform1f(u("rimBandMax"), p.rimBandMax)
+            GLES20.glUniform1f(u("satFactor"), p.saturation / 100f)
+            GLES20.glUniform1f(u("dimAmount"), p.dim)
+            GLES20.glUniform1f(u("clearInterior"), if (p.clearInterior) 1f else 0f)
+            GLES20.glUniform1f(u("clearVeil"), p.clearVeil)
+            GLES20.glUniform1f(u("convex"), if (p.convex) 1f else 0f)
+            GLES20.glUniform1f(u("lip"), if (p.convex) GlassGeometry.convexLip(p.refract, p.bevel) else p.bevel)
+            GLES20.glUniform1f(u("alpha"), pane.alpha)
             val x0 = pane.x / sw * 2f - 1f
             val x1 = (pane.x + pane.w) / sw * 2f - 1f
             val y0 = 1f - pane.y / sh * 2f
@@ -668,20 +674,20 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
 
     fun forget(o: GlassRimOverlay) {
         targets.remove(o)?.let { EGL14.eglDestroySurface(display, it.egl) }
-        copyVersions.remove(o)
+        prune()
     }
 
     fun release() {
         for (t in targets.values) EGL14.eglDestroySurface(display, t.egl)
         targets.clear()
         if (program != 0) GLES20.glDeleteProgram(program)
-        if (copyTex != 0) GLES20.glDeleteTextures(1, intArrayOf(copyTex), 0)
+        for (c in copies.values) GLES20.glDeleteTextures(1, intArrayOf(c.tex), 0)
+        copies.clear()
         for (t in slotTex.values) GLES20.glDeleteTextures(1, intArrayOf(t), 0)
         slotTex.clear()
         if (slotProgram != 0) GLES20.glDeleteProgram(slotProgram)
         slotProgram = 0
         program = 0
-        copyTex = 0
     }
 
     private fun link(vs: String, fs: String): Int {
@@ -702,25 +708,28 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
     }
 
     private fun build() {
-        fun shader(type: Int, src: String): Int {
-            val s = GLES20.glCreateShader(type)
-            GLES20.glShaderSource(s, src)
-            GLES20.glCompileShader(s)
-            val ok = IntArray(1)
-            GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0)
-            if (ok[0] == 0) Log.w(GlassRimOverlay.TAG, "shader: " + GLES20.glGetShaderInfoLog(s))
-            return s
-        }
-        val p = GLES20.glCreateProgram()
-        GLES20.glAttachShader(p, shader(GLES20.GL_VERTEX_SHADER, "attribute vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }"))
-        GLES20.glAttachShader(p, shader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT))
-        GLES20.glLinkProgram(p)
-        program = p
+        program = link("attribute vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }", FRAGMENT)
         loc.clear()
     }
 
-    private companion object {
-        /** The lens of GlassLensRenderer (clear tier: rim only), sampling the video texture directly. */
+    internal companion object {
+        /**
+         * Whether a layer has to be drawn: its panes [changed]; or a [newVideo] picture shows in it, [intervalMs]
+         * after the last; or it is [waiting] for its first picture (also re-armed after a hand-back), whose
+         * callback only comes with a drawn one.
+         */
+        fun due(waiting: Boolean, changed: Boolean, newVideo: Boolean, sinceMs: Long, intervalMs: Int): Boolean =
+            waiting || changed || (newVideo && sinceMs >= intervalMs)
+
+        val SLOT_TEX = slotNames("Tex")
+        val SLOT_ON = slotNames("On")
+        val SLOT_RECT = slotNames("Rect")
+        val SLOT_ISCOLOR = slotNames("IsColor")
+        val SLOT_COLOR = slotNames("Color")
+        val SLOT_A = slotNames("A")
+        fun slotNames(what: String) = Array(GlassRimOverlay.SLOTS) { "uS$it$what" }
+
+        /** [RimShader] over the video texture, the moved views and the window copy. */
         const val FRAGMENT = """
             #extension GL_OES_EGL_image_external : require
             precision highp float;
@@ -728,7 +737,6 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
             uniform mat4 uTex;
             uniform sampler2D uCopy;
             uniform float uHasCopy;
-            uniform vec2 uSurfSize;
             uniform float uS0On, uS1On, uS2On, uS0IsColor, uS1IsColor, uS2IsColor, uS0A, uS1A, uS2A;
             uniform vec4 uS0Rect, uS1Rect, uS2Rect, uS0Color, uS1Color, uS2Color;
             uniform sampler2D uS0Tex, uS1Tex, uS2Tex;
@@ -744,12 +752,7 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
             uniform vec4 uCopyRect;
             uniform vec4 uVideoRect;
             uniform float uSurfH;
-            uniform vec2 uOrigin;
-            uniform vec2 uSize;
-            uniform vec4 uShape;
-            uniform vec4 uRadii;
-            uniform float uBevel, uRefract, uFalloff, uRefractDir, uDispersion, uSpec, uBandMax, uSat, uDim, uClear, uVeil, uConvex, uAlpha;
-            uniform vec2 uLight;
+            uniform vec2 origin;
 
             vec3 behind(vec2 s) {
                 vec2 vu = clamp((s - uVideoRect.xy) / uVideoRect.zw, 0.0, 1.0);
@@ -763,87 +766,9 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
                 c = over(c, s, uS2On, uS2IsColor, uS2Rect, uS2Color, uS2Tex, uS2A);
                 return c;
             }
-
-            float sdBox4(vec2 p, vec2 b, vec4 r) {
-                float rx = (p.x > 0.0) ? ((p.y > 0.0) ? r.z : r.y) : ((p.y > 0.0) ? r.w : r.x);
-                vec2 q = abs(p) - b + rx;
-                return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rx;
-            }
-            float lensSDF(vec2 p) { return sdBox4(p - uShape.xy, uShape.zw, uRadii); }
-
-            // GlassGeometry.snellShift. Fifth-power bezel, slope capped at 1.15.
-            float snellShift(float t, float thick, float bev) {
-                float u = 1.0 - clamp(t, 0.0, 1.0);
-                float u2 = u * u;
-                float slope = min(u2 * u2 * u * 2.0 * (thick / max(bev, 1.0)), 1.15);
-                float th1 = atan(slope);
-                float th2 = asin(clamp(sin(th1) / 1.5, -1.0, 1.0));
-                return thick * tan(th1 - th2);
-            }
-
+""" + RimShader.CORE + """
             void main() {
-                vec2 s = vec2(gl_FragCoord.x, uSurfH - gl_FragCoord.y);
-                vec2 p = s - uOrigin;
-                if (p.x < 0.0 || p.y < 0.0 || p.x > uSize.x || p.y > uSize.y) { gl_FragColor = vec4(0.0); return; }
-                float d = lensSDF(p);
-                float cov = clamp(0.5 - d / 1.5, 0.0, 1.0) * uAlpha;
-                if (cov <= 0.004) { gl_FragColor = vec4(0.0); return; }
-                float bandW = clamp(uBevel * 0.3, 2.0, uBandMax);
-                float lip = uConvex > 0.5 ? uBevel * 0.55 : uBevel;
-                bool interior = -d > max(lip, 3.0 + bandW) + 1.0;
-                if (interior && uClear > 0.5) {
-                    float v = uVeil * cov;
-                    gl_FragColor = vec4(vec3(0.5 * v), v);
-                    return;
-                }
-                vec2 n = vec2(lensSDF(p + vec2(1.0, 0.0)) - lensSDF(p - vec2(1.0, 0.0)),
-                              lensSDF(p + vec2(0.0, 1.0)) - lensSDF(p - vec2(0.0, 1.0)));
-                float nl = length(n);
-                n = nl > 0.0001 ? n / nl : vec2(0.0, -1.0);
-                float t = clamp(-d / max(uBevel, 1.0), 0.0, 1.0);
-                float slope;
-                float shift;
-                if (interior) { slope = 0.0; shift = 0.0; }
-                else if (uConvex > 0.5) {
-                    shift = snellShift(t, uRefract, uBevel);
-                    slope = shift / max(uRefract, 1.0);
-                } else if (uFalloff > 0.001) {
-                    float gB = pow(5.0, -uFalloff);
-                    slope = (pow(1.0 + 4.0 * t, -uFalloff) - gB) / (1.0 - gB);
-                    shift = uRefractDir * slope * uRefract;
-                } else { slope = (1.0 - t) * (1.0 - t); shift = uRefractDir * slope * uRefract; }
-                vec2 off = n * shift;
-                vec3 col = vec3(behind(s + off * (1.0 - uDispersion * slope)).r,
-                                behind(s + off).g,
-                                behind(s + off * (1.0 + uDispersion * slope)).b);
-                float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-                if (uSat <= 1.0) col = mix(vec3(lum), col, uSat);
-                else {
-                    float satNow = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
-                    float room = 1.0 - smoothstep(0.2, 0.85, satNow);
-                    float hl = 1.0 - smoothstep(0.75, 0.98, lum);
-                    col = clamp(mix(vec3(lum), col, 1.0 + (uSat - 1.0) * mix(0.3, 1.0, room * hl)), 0.0, 1.0);
-                }
-                col *= 1.0 - uDim;
-                if (uConvex > 0.5) col *= 1.0 - 0.14 * smoothstep(0.12, 0.55, slope);
-                // uLight points at the light, so (0, -1) lights the top edge.
-                float facing = dot(n, uLight);
-                float lobeF = pow(max(facing, 0.0), 4.5);
-                float lobeB = pow(max(-facing, 0.0), 4.5);
-                float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);
-                float glow = glowIn * pow(clamp(1.0 - (-d - 2.0) / bandW, 0.0, 1.0), 1.5) * cov;
-                float hair = clamp(1.0 - abs(d + 1.0) / 1.15, 0.0, 1.0) * cov;
-                float reflect = 0.65 + 0.55 * lum;
-                float spec = (hair * (0.42 * lobeF + 0.16 * lobeB) + glow * 0.08 * lobeF) * reflect * uSpec;
-                col = clamp(col + vec3(spec), 0.0, 1.0);
-                if (uClear > 0.5) {
-                    float a = uConvex > 0.5 ? smoothstep(0.4, 1.8, shift) : (1.0 - smoothstep(0.35, 1.0, t));
-                    float v = uVeil * (1.0 - a);
-                    vec3 rgb = clamp((col - vec3(spec)) * a + vec3(0.5 * v) + vec3(spec), 0.0, 1.0);
-                    gl_FragColor = vec4(rgb * cov, clamp(a + v + spec, 0.0, 1.0) * cov);
-                } else {
-                    gl_FragColor = vec4(col * cov, cov);
-                }
+                gl_FragColor = rim(vec2(gl_FragCoord.x, uSurfH - gl_FragCoord.y) - origin, origin);
             }
         """
     }

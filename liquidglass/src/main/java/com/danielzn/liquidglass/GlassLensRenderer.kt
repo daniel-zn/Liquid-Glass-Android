@@ -31,10 +31,6 @@ import android.os.Build
 import android.util.Log
 import android.view.View
 import androidx.annotation.RequiresApi
-import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.max
-import kotlin.math.min
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 internal class GlassLensRenderer {
@@ -82,6 +78,7 @@ internal class GlassLensRenderer {
             uniform float  touchAmp;
             uniform float  clearInterior; // 1: away from the rim the glass is transparent (what's behind shows itself)
             uniform float  clearVeil;     // opacity of a neutral mid-grey veil over the clear inside (0 = none)
+            uniform float  lip;           // depth where the bend ends (bevel, for a convex lip GlassGeometry.convexLip)
             uniform float  convex;        // 1: squircle lip, Snell's law, sample outward (GlassGeometry.snellShift)
 
             float sdRoundedBox(float2 p, float2 b, float r) {
@@ -144,7 +141,6 @@ internal class GlassLensRenderer {
                 // zero, so one sample is the whole result (most of a panel's pixels; no normal, no pow).
                 float bandW = clamp(bevel * 0.3, 2.0, rimBandMax);
                 // Past the lip the bend is gone, so the sample is the pixel itself.
-                float lip = convex > 0.5 ? bevel * 0.55 : bevel;
                 bool interior = (-d > max(lip, 3.0 + bandW) + 1.0) && touchAmp <= 0.001;
                 // Clear interior: nothing to draw there, the real content behind shows through (a video on
                 // its own plane keeps its own brightness, colour processing and frame rate).
@@ -370,69 +366,35 @@ internal class GlassLensRenderer {
         val convex: Boolean = false
     )
 
-    private val renderNode = RenderNode("LiquidGlassLens")
-
-    /** The downscaled, blurred backdrop (only with LensParams.backdropScale < 1). */
-    private val blurNode = RenderNode("LiquidGlassLensBlur")
-    private var blurNodeRadius = Float.NaN
-
-    /**
-     * 向外折射用的外层合成节点。RenderEffect 的输出区是节点范围与画布裁剪区的交集，
-     * 带效果的节点直接画到视图画布上会被裁到视图矩形，margin 里录下的内容对着色器
-     * 不可见（RuntimeShader 子输入只保证输出区内可采样）。把它画进一个自带合成层、
-     * 范围等于整个录制区的外层节点：层内裁剪区就是录制区，着色器采得到 margin；
-     * 外层节点再画到视图画布上时才被裁到视图矩形
-     */
-    private val layerNode = RenderNode("LiquidGlassLensLayer").apply {
-        setUseCompositingLayer(true, null)
-    }
-
-    // 采样安全区（录制内容坐标），随玻璃相对背景来源的位置变化
-    private var sampleLoX = 0f
-    private var sampleLoY = 0f
-    private var sampleHiX = 0f
-    private var sampleHiY = 0f
+    val backdrop = BackdropNode()
+    private val renderNode = backdrop.node
 
     private var shader: RuntimeShader? = null
     private var shaderBroken = false
 
+    // What the effect on renderNode was built for
     private var lastParams: LensParams? = null
     private var lastWidth = 0
     private var lastHeight = 0
     private var lastMargin = -1
-
-    private val location = IntArray(2)
-    private val parentLocation = IntArray(2)
-
-    private val backdropCapture = BackdropCapture()
+    private val sampleX = FloatArray(2)
+    private val sampleY = FloatArray(2)
+    private val range = FloatArray(2)
 
     /** AGSL 编译失败（个别设备驱动问题）时为 false，调用方应回退旧管线 */
     val isAvailable: Boolean
         get() = !shaderBroken
 
-    /**
-     * 绘制透镜玻璃到目标画布
-     *
-     * @param canvas 目标画布（必须硬件加速）
-     * @param glassView 玻璃视图（定位 + 录制时跳过自身）
-     * @param params 本帧渲染参数
-     * @param margin 背景录制外扩边距（px，覆盖折射/模糊采样越界）
-     * @return 是否成功绘制；false 时调用方应回退
-     */
-    fun draw(
-        canvas: Canvas,
-        glassView: View,
-        params: LensParams,
-        margin: Int
-    ): Boolean {
-        val host = glassView as? GlassSurface ?: return false
-        return draw(canvas, glassView, host, 0, 0, glassView.width, glassView.height, params, margin)
-    }
+    /** Draws lens glass over the whole of [glassView]; see the general [draw]. */
+    fun <T> draw(canvas: Canvas, glassView: T, params: LensParams): Boolean where T : View, T : GlassSurface =
+        draw(canvas, glassView, glassView, 0, 0, glassView.width, glassView.height, params)
 
     /**
      * Draws lens glass for [surface] over the rectangle ([x], [y], [width], [height]) of [hostView]
      * (view-local coordinates; the canvas origin is the view's top-left). [hostView] is hidden from
      * its own backdrop recording.
+     *
+     * @return 是否成功绘制；false 时调用方应回退
      */
     fun draw(
         canvas: Canvas,
@@ -442,273 +404,60 @@ internal class GlassLensRenderer {
         y: Int,
         width: Int,
         height: Int,
-        params: LensParams,
-        margin: Int
+        params: LensParams
     ): Boolean {
         if (shaderBroken) return false
         if (!canvas.isHardwareAccelerated) return false
-        val parent = surface.glassBackdropSource ?: return false
+        val source = surface.glassBackdropSource ?: return false
         if (width <= 0 || height <= 0) return false
-        val glassView = hostView
 
-        val sh = shader ?: try {
-            RuntimeShader(LENS_AGSL).also { shader = it }
-        } catch (e: Exception) {
-            // AGSL 编译失败：标记不可用，让调用方永久回退旧管线
-            Log.e(TAG, "Lens AGSL compile failed, falling back", e)
-            shaderBroken = true
-            return false
-        }
+        val margin = GlassGeometry.lensMargin(params)  // 背景录制外扩边距，覆盖折射/模糊采样越界
+        backdrop.locate(hostView, source, x, y)
+        if (!updateEffect(params, margin, width, height, source)) return false
+        backdrop.update(hostView, surface, source, width, height, margin, GlassGeometry.scaleOf(params), params.blurRadius)
 
-        // 计算相对背景视图的偏移（屏幕坐标差：兼容滚动容器，且背景视图在
-        // 另一个 window（Dialog/PopupWindow）时也成立）
-        glassView.getLocationOnScreen(location)
-        parent.getLocationOnScreen(parentLocation)
-        val offsetX = (location[0] + x - parentLocation[0]).toFloat()
-        val offsetY = (location[1] + y - parentLocation[1]).toFloat()
-
-        val recW = width + 2 * margin
-        val recH = height + 2 * margin
-        val boundsChanged = updateSampleBounds(
-            params.outward, margin, width, height, recW, recH,
-            offsetX, offsetY, parent.width, parent.height
-        )
-
-        if (boundsChanged || params != lastParams ||
-            width != lastWidth || height != lastHeight || margin != lastMargin
-        ) {
-            try {
-                renderNode.setRenderEffect(buildEffect(sh, params, margin, width, height))
-            } catch (e: Exception) {
-                Log.e(TAG, "Lens effect build failed, falling back", e)
-                shaderBroken = true
-                return false
-            }
-            lastParams = params
-            lastWidth = width
-            lastHeight = height
-            lastMargin = margin
-        }
-
-        // Nothing the recording depends on changed (position, size, look, the underlay's picture, which
-        // of the source's own children are visible, a forced refresh): draw the node as it is. Its
-        // children's changes still show (they are referenced, not copied), and HWUI keeps its layer: an
-        // animation elsewhere in the window (a wiggling tile over the dock) re-renders no glass.
-        val sig = sourceSignature(parent)
-        val underlayV = surface.glassUnderlay?.underlayVersion ?: 0
-        val forceV = surface.glassBackdropVersion
-        val unchanged = recorded && params === lastRecordedParams && offsetX == lastOffX && offsetY == lastOffY &&
-            width == lastRecW && height == lastRecH && margin == lastRecMargin && sig == lastSig &&
-            underlayV == lastUnderlayV && forceV == lastForceV && parent === lastSource && x == lastX && y == lastY
-        if (unchanged) {
-            canvas.drawRenderNode(if (params.outward) layerNode else renderNode)
-            return true
-        }
-        recorded = true
-        curSig = sig; curForce = forceV
-        lastRecordedParams = params; lastOffX = offsetX; lastOffY = offsetY; lastRecW = width; lastRecH = height
-        lastRecMargin = margin; lastSig = sig; lastUnderlayV = underlayV; lastForceV = forceV; lastSource = parent
-        lastX = x; lastY = y
-
-        // Outward samples (the convex lip) have to see past the view, and a RuntimeShader only
-        // reads inside its output. Drawing the lens into layerNode makes that output the whole
-        // recording, margin included. Quarter-scale recording stays on either way: the lip reads
-        // the upscaled picture.
-        val scale = params.backdropScale
-        val scaled = scale < 0.99f && scale > 0f
-        if (params.outward) {
-            renderNode.setPosition(0, 0, recW, recH)
-            if (scaled) {
-                recordScaledBackdrop(parent, glassView, surface, offsetX, offsetY, margin, recW, recH, scale, params.blurRadius)
-            } else {
-                recordBackdrop(parent, glassView, surface, offsetX, offsetY, margin, recW, recH)
-            }
-            layerNode.setPosition(x - margin, y - margin, x + width + margin, y + height + margin)
-            val layerCanvas = layerNode.beginRecording(recW, recH)
-            try {
-                layerCanvas.drawRenderNode(renderNode)
-            } finally {
-                layerNode.endRecording()
-            }
-            canvas.drawRenderNode(layerNode)
-        } else {
-            renderNode.setPosition(x - margin, y - margin, x + width + margin, y + height + margin)
-            if (scaled) {
-                recordScaledBackdrop(parent, glassView, surface, offsetX, offsetY, margin, recW, recH, scale, params.blurRadius)
-            } else {
-                recordBackdrop(parent, glassView, surface, offsetX, offsetY, margin, recW, recH)
-            }
-            canvas.drawRenderNode(renderNode)
-        }
+        // Outward samples (the convex lip) have to see past the view
+        backdrop.draw(canvas, x, y, if (params.outward) margin else 0)
         return true
     }
 
-    private var recorded = false
-    private var curSig = 0
-    private var curForce = 0
-
-    /**
-     * Draws the backdrop in source coordinates into [c] (already translated to the recording's origin, and
-     * scaled by [scale] when recording scaled): the panel's shared one if [glassView] is a control on a glass
-     * panel, else its own capture.
-     */
-    private fun drawBackdrop(c: android.graphics.Canvas, parent: View, glassView: View, host: GlassSurface, scale: Float) {
-        val anchor = if (Build.VERSION.SDK_INT >= 33) SharedBackdrop.anchorFor(glassView, parent) else null
-        if (anchor != null) {
-            val s = if (scale > 0f && scale < 0.99f) scale else 0.5f
-            val node = SharedBackdrop.get(parent, anchor, host.glassUnderlay, curForce, curSig, s)
-            val save = c.save()
-            c.scale(1f / s, 1f / s)
-            c.drawRenderNode(node)
-            c.restoreToCount(save)
-            return
-        }
-        GlassStats.lensRecords++
-        backdropCapture.draw(c, parent, glassView, host.glassUnderlay)
-    }
-    private var lastRecordedParams: LensParams? = null
-    private var lastOffX = Float.NaN
-    private var lastOffY = Float.NaN
-    private var lastRecW = -1
-    private var lastRecH = -1
-    private var lastRecMargin = -1
-    private var lastSig = 0
-    private var lastUnderlayV = 0
-    private var lastForceV = 0
-    private var lastSource: View? = null
-    private var lastX = 0
-    private var lastY = 0
-
-    /** Which direct children of [source] would be drawn (their own changes need no re-record). */
-    private fun sourceSignature(source: View): Int {
-        var h = source.width * 31 + source.height
-        if (source is android.view.ViewGroup) {
-            for (i in 0 until source.childCount) {
-                val c = source.getChildAt(i)
-                h = h * 31 + System.identityHashCode(c)
-                h = h * 31 + c.visibility
-            }
-        }
-        return h
-    }
-
-    /** 把背景来源画进 renderNode（节点局部坐标，原点在外扩后的录制区左上角） */
-    private fun recordBackdrop(
-        parent: View,
-        glassView: View,
-        host: GlassSurface,
-        offsetX: Float,
-        offsetY: Float,
-        margin: Int,
-        recW: Int,
-        recH: Int
-    ) {
-        val recordingCanvas = renderNode.beginRecording(recW, recH)
+    /** Builds the effect again if the look, the size or the reach of the samples changed. */
+    private fun updateEffect(params: LensParams, margin: Int, width: Int, height: Int, source: View): Boolean {
+        val boundsX = updateRange(sampleX, params.outward, margin, width, backdrop.offset[0], source.width)
+        val boundsY = updateRange(sampleY, params.outward, margin, height, backdrop.offset[1], source.height)
+        if (!boundsX && !boundsY && params == lastParams &&
+            width == lastWidth && height == lastHeight && margin == lastMargin
+        ) return true
         try {
-            recordingCanvas.translate(margin - offsetX, margin - offsetY)
-            host.glassCapturing = true
-            // 硬件画布上父视图绘制子视图不走 View.draw，isCapturingBackdrop 拦不住
-            // 自己；跳过自身、以及跨层级祖先的重入/成环处理都在 BackdropCapture 里
-            try {
-                drawBackdrop(recordingCanvas, parent, glassView, host, 1f)
-            } finally {
-                host.glassCapturing = false
-            }
-        } finally {
-            renderNode.endRecording()
+            val sh = shader ?: RuntimeShader(LENS_AGSL).also { shader = it }
+            renderNode.setRenderEffect(buildEffect(sh, params, margin, width, height))
+        } catch (e: Exception) {
+            // AGSL 编译失败：标记不可用，让调用方永久回退旧管线
+            Log.e(TAG, "Lens AGSL failed, falling back", e)
+            shaderBroken = true
+            return false
         }
+        lastParams = params
+        lastWidth = width
+        lastHeight = height
+        lastMargin = margin
+        return true
     }
 
     /**
-     * Records the backdrop at [scale] into [blurNode] (blurred there, on scale² of the pixels) and
-     * draws it scaled back up into [renderNode], whose effect is then the lens alone.
+     * 采样安全区（录制内容坐标），一个轴。向内采样时是视图矩形；向外采样时是整个录制区与背景来源的交集——
+     * 来源之外没有内容，读到的是透明黑
      */
-    private fun recordScaledBackdrop(
-        parent: View,
-        glassView: View,
-        host: GlassSurface,
-        offsetX: Float,
-        offsetY: Float,
-        margin: Int,
-        recW: Int,
-        recH: Int,
-        scale: Float,
-        blurRadius: Float
-    ) {
-        val bw = ceil(recW * scale).toInt().coerceAtLeast(1)
-        val bh = ceil(recH * scale).toInt().coerceAtLeast(1)
-        blurNode.setPosition(0, 0, bw, bh)
-        val r = blurRadius * scale
-        if (r != blurNodeRadius) {
-            blurNode.setRenderEffect(
-                if (r > 0.01f) RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP) else null
-            )
-            blurNodeRadius = r
-        }
-        val bc = blurNode.beginRecording(bw, bh)
-        try {
-            bc.scale(scale, scale)
-            bc.translate(margin - offsetX, margin - offsetY)
-            host.glassCapturing = true
-            try {
-                drawBackdrop(bc, parent, glassView, host, scale)
-            } finally {
-                host.glassCapturing = false
-            }
-        } finally {
-            blurNode.endRecording()
-        }
-        val rc = renderNode.beginRecording(recW, recH)
-        try {
-            rc.scale(1f / scale, 1f / scale)
-            rc.drawRenderNode(blurNode)
-        } finally {
-            renderNode.endRecording()
-        }
-    }
-
-    /**
-     * 采样安全区。向内采样时是视图矩形（旧行为）；向外采样时是整个录制区与背景来源
-     * 矩形的交集——来源之外没有内容，读到的是透明黑。滚动时来源边界逐帧移动，量化到
-     * 4px 免得每帧重建 effect；玻璃离来源边缘超过 margin 时安全区恒为整个录制区
-     *
-     * @return 安全区是否变化（变化则需重建 effect）
-     */
-    private fun updateSampleBounds(
-        outward: Boolean,
-        margin: Int,
-        width: Int,
-        height: Int,
-        recW: Int,
-        recH: Int,
-        offsetX: Float,
-        offsetY: Float,
-        parentW: Int,
-        parentH: Int
-    ): Boolean {
-        val loX: Float
-        val loY: Float
-        val hiX: Float
-        val hiY: Float
+    private fun updateRange(kept: FloatArray, outward: Boolean, margin: Int, size: Int, offset: Int, sourceSize: Int): Boolean {
         if (outward) {
-            val pl = margin - offsetX
-            val pt = margin - offsetY
-            loX = max(1f, floor(max(1f, pl + 1f) / 4f) * 4f)
-            loY = max(1f, floor(max(1f, pt + 1f) / 4f) * 4f)
-            hiX = max(loX, min(recW - 1f, ceil(min(recW - 1f, pl + parentW - 1f) / 4f) * 4f))
-            hiY = max(loY, min(recH - 1f, ceil(min(recH - 1f, pt + parentH - 1f) / 4f) * 4f))
+            GlassGeometry.sampleRange((margin - offset).toFloat(), sourceSize.toFloat(), size + 2 * margin, range)
         } else {
-            loX = margin + 1f
-            loY = margin + 1f
-            hiX = margin + width - 1f
-            hiY = margin + height - 1f
+            GlassGeometry.sampleRange(margin.toFloat(), size.toFloat(), size + 2 * margin, range, quantum = 1)
         }
-        val changed = loX != sampleLoX || loY != sampleLoY || hiX != sampleHiX || hiY != sampleHiY
-        sampleLoX = loX
-        sampleLoY = loY
-        sampleHiX = hiX
-        sampleHiY = hiY
-        return changed
+        if (range[0] == kept[0] && range[1] == kept[1]) return false
+        kept[0] = range[0]
+        kept[1] = range[1]
+        return true
     }
 
     /**
@@ -734,8 +483,8 @@ internal class GlassLensRenderer {
         sh.setFloatUniform("refractPx", p.refract)
         sh.setFloatUniform("falloff", p.falloff)
         sh.setFloatUniform("refractDir", if (p.outward) 1f else -1f)
-        sh.setFloatUniform("sampleLo", sampleLoX, sampleLoY)
-        sh.setFloatUniform("sampleHi", sampleHiX, sampleHiY)
+        sh.setFloatUniform("sampleLo", sampleX[0], sampleY[0])
+        sh.setFloatUniform("sampleHi", sampleX[1], sampleY[1])
         sh.setFloatUniform("dispersion", p.dispersion)
         sh.setFloatUniform("lightDir", p.lightX, p.lightY)
         sh.setFloatUniform("specStrength", p.spec)
@@ -763,10 +512,10 @@ internal class GlassLensRenderer {
         sh.setFloatUniform("clearInterior", if (p.clearInterior) 1f else 0f)
         sh.setFloatUniform("clearVeil", p.clearVeil)
         sh.setFloatUniform("convex", if (p.convex) 1f else 0f)
+        sh.setFloatUniform("lip", if (p.convex) GlassGeometry.convexLip(p.refract * (1f + 0.6f * p.press), p.bevel) else p.bevel)
 
         val lens = RenderEffect.createRuntimeShaderEffect(sh, "content")
-        val scaled = p.backdropScale < 0.99f && p.backdropScale > 0f
-        return if (p.blurRadius > 0.01f && !scaled) {
+        return if (p.blurRadius > 0.01f && GlassGeometry.scaleOf(p) == 1f) {
             RenderEffect.createChainEffect(
                 lens,
                 RenderEffect.createBlurEffect(p.blurRadius, p.blurRadius, Shader.TileMode.CLAMP)
@@ -777,12 +526,7 @@ internal class GlassLensRenderer {
     }
 
     fun release() {
-        recorded = false
-        lastSource = null
-        renderNode.discardDisplayList()
-        blurNode.discardDisplayList()
-        blurNodeRadius = Float.NaN
-        layerNode.discardDisplayList()
+        backdrop.release()
         shader = null
         lastParams = null
     }

@@ -5,8 +5,9 @@
  * "模糊"，而不是一条硬边界。iOS 26 的导航栏/工具栏下方就是这种效果。
  *
  * 实现（API 31+，纯 GPU）：
- * 1. 把父视图内容录制进 contentNode（带垂直外扩，避免模糊边缘吸黑）
- * 2. 两个代理 RenderNode 分别挂 弱模糊 / 强模糊 RenderEffect
+ * 1. 父视图里本视图底下的内容录制两份（[BackdropNode]：只在位置、尺寸或底下的视图变化时重录），
+ *    各按自己的模糊强度缩小后再模糊
+ * 2. 录制范围就是本视图的范围，外面用边缘像素延伸，靠屏幕边的一侧不会吸进透明而变淡
  * 3. 用 saveLayer + 线性渐变 DST_IN 遮罩叠加两层：
  *    弱模糊铺满整个渐变带，强模糊集中在靠边缘的窄带
  *    → 两层叠加近似"模糊半径从 0 渐变到最大"的真实渐进模糊
@@ -32,8 +33,6 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
 import android.util.AttributeSet
@@ -61,21 +60,17 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
     /** 最大模糊半径（px，靠边缘处的模糊强度） */
     var maxBlurRadius = 40f
         set(value) {
-            val clamped = value.coerceIn(0f, 100f)
+            val clamped = if (value.isNaN()) 0f else value.coerceIn(0f, 100f)
             if (field != clamped) {
                 field = clamped
-                effectsDirty = true
                 invalidate()
             }
         }
 
-    // GPU 节点（API 31+）
-    private var contentNode: RenderNode? = null
-    private var weakNode: RenderNode? = null
-    private var strongNode: RenderNode? = null
-    private var effectsDirty = true
+    /** 底下内容的弱模糊和强模糊（[BackdropNode]，API 31+） */
+    private var weak: Any? = null
+    private var strong: Any? = null
     private var gradientsDirty = true
-    private var lastEffectRadius = -1f
 
     private val maskPaintWide = Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
@@ -85,9 +80,26 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
     }
     private val scrimPaint = Paint()
 
-    private val location = IntArray(2)
-    private val parentLocation = IntArray(2)
-    private var isCapturing = false
+    internal val surface = Surface()
+
+    internal inner class Surface : GlassSurface {
+        override val glassBackdropSource: View? get() = parent as? View
+        override val glassUnderlay: BackdropUnderlay? get() = null
+        override var glassCapturing = false
+        val recording: Contents?
+            get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurred) (strong as? BackdropNode)?.contents else null
+    }
+
+    /** Drawn with [weak] and [strong] last time (they are recorded alike), not with the fallback. */
+    private var blurred = false
+    private val watch = RedrawWatch(::behindChanged, ::invalidate)
+
+    private fun behindChanged(view: View): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !blurred) return false
+        val source = parent as? View ?: return false
+        val s = (strong as? BackdropNode)?.sourceChanged(source, view) == true
+        return (weak as? BackdropNode)?.sourceChanged(source, view) == true || s
+    }
 
     private var boundScrollView: View? = null
     private val scrollListener = ViewTreeObserver.OnScrollChangedListener { invalidate() }
@@ -115,35 +127,42 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
         boundScrollView = null
     }
 
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        Contents.glassCameOrWent()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        watch.start(this)
         boundScrollView?.viewTreeObserver?.addOnScrollChangedListener(scrollListener)
     }
 
     override fun onDetachedFromWindow() {
+        watch.stop()
+        blurred = false
         boundScrollView?.viewTreeObserver?.takeIf { it.isAlive }
             ?.removeOnScrollChangedListener(scrollListener)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            contentNode?.discardDisplayList()
-            weakNode?.discardDisplayList()
-            strongNode?.discardDisplayList()
+            (weak as? BackdropNode)?.release()
+            (strong as? BackdropNode)?.release()
         }
-        contentNode = null
-        weakNode = null
-        strongNode = null
+        weak = null
+        strong = null
         super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         gradientsDirty = true
-        effectsDirty = true
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (surface.glassCapturing) return
+        watch.onDrawn(parent as? View)
+        blurred = false
         if (width <= 0 || height <= 0) return
-        if (isCapturing) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             canvas.isHardwareAccelerated &&
@@ -153,7 +172,7 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
             return
         }
 
-        // 回退：半透明渐变遮罩（API < 31 或录制失败）
+        // 回退：半透明渐变遮罩（API < 31 或软件画布）
         drawScrimFallback(canvas)
     }
 
@@ -161,87 +180,31 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun drawProgressiveBlur(canvas: Canvas): Boolean {
-        val parent = parent as? View ?: return false
-        val w = width
-        val h = height
-        val margin = (maxBlurRadius * 2f).toInt().coerceAtLeast(8)
-
-        val content = contentNode ?: RenderNode("ScrollEdgeContent").also { contentNode = it }
-        val weak = weakNode ?: RenderNode("ScrollEdgeWeak").also { weakNode = it }
-        val strong = strongNode ?: RenderNode("ScrollEdgeStrong").also { strongNode = it }
-
-        // 1. 录制父视图内容（垂直外扩 margin）
-        getLocationInWindow(location)
-        parent.getLocationInWindow(parentLocation)
-        val offsetX = (location[0] - parentLocation[0]).toFloat()
-        val offsetY = (location[1] - parentLocation[1]).toFloat()
-
-        content.setPosition(0, 0, w, h + 2 * margin)
-        val rc = content.beginRecording(w, h + 2 * margin)
-        try {
-            rc.translate(-offsetX, margin - offsetY)
-            isCapturing = true
-            setTransitionVisibility(INVISIBLE)
-            try {
-                parent.draw(rc)
-            } finally {
-                setTransitionVisibility(VISIBLE)
-                isCapturing = false
-            }
-        } catch (_: Exception) {
-            content.endRecording()
-            return false
-        }
-        content.endRecording()
-
-        // 2. 代理节点挂模糊效果（半径变化时重建）
-        if (effectsDirty || lastEffectRadius != maxBlurRadius) {
-            weak.setRenderEffect(
-                RenderEffect.createBlurEffect(
-                    maxBlurRadius * 0.35f, maxBlurRadius * 0.35f, Shader.TileMode.CLAMP
-                )
-            )
-            strong.setRenderEffect(
-                RenderEffect.createBlurEffect(maxBlurRadius, maxBlurRadius, Shader.TileMode.CLAMP)
-            )
-            lastEffectRadius = maxBlurRadius
-            effectsDirty = false
-        }
-        recordProxy(weak, content, w, h, margin)
-        recordProxy(strong, content, w, h, margin)
-
-        // 3. 渐变遮罩（尺寸/方向变化时重建）
+        val source = parent as? View ?: return false
+        // 渐变遮罩（尺寸/方向变化时重建）
         if (gradientsDirty) {
-            rebuildGradients(w.toFloat(), h.toFloat())
+            rebuildGradients(width.toFloat(), height.toFloat())
             gradientsDirty = false
         }
-
-        // 4. 两层叠加：弱模糊铺满渐变带，强模糊集中在边缘窄带
-        val bounds = android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat())
-
-        var save = canvas.saveLayer(bounds, null)
-        canvas.drawRenderNode(weak)
-        canvas.drawRect(bounds, maskPaintWide)
-        canvas.restoreToCount(save)
-
-        save = canvas.saveLayer(bounds, null)
-        canvas.drawRenderNode(strong)
-        canvas.drawRect(bounds, maskPaintNarrow)
-        canvas.restoreToCount(save)
-
+        // 两层叠加：弱模糊铺满渐变带，强模糊集中在边缘窄带
+        val w = (weak as? BackdropNode) ?: BackdropNode().also { weak = it }
+        val s = (strong as? BackdropNode) ?: BackdropNode().also { strong = it }
+        drawBlur(canvas, w, source, maxBlurRadius * 0.35f, maskPaintWide)
+        drawBlur(canvas, s, source, maxBlurRadius, maskPaintNarrow, w.contents)
+        blurred = true
         return true
     }
 
-    /** 代理节点：把 contentNode 画进自己（模糊 RenderEffect 挂在代理上生效） */
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun recordProxy(proxy: RenderNode, content: RenderNode, w: Int, h: Int, margin: Int) {
-        proxy.setPosition(0, -margin, w, h + margin)
-        val c = proxy.beginRecording(w, h + 2 * margin)
-        try {
-            c.drawRenderNode(content)
-        } finally {
-            proxy.endRecording()
-        }
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun drawBlur(canvas: Canvas, backdrop: BackdropNode, source: View, radius: Float, mask: Paint, other: Contents? = null) {
+        val scale = GlassGeometry.recordScale(GlassGeometry.effectSigma(radius))
+        backdrop.locate(this, source, 0, 0)
+        backdrop.update(this, surface, source, width, height, 0, scale, GlassGeometry.scaledBlurRadius(radius, scale), other)
+        backdrop.setNodeBlur(if (scale < 1f) 0f else radius)
+        val save = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+        backdrop.draw(canvas, 0, 0)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), mask)
+        canvas.restoreToCount(save)
     }
 
     private fun rebuildGradients(w: Float, h: Float) {

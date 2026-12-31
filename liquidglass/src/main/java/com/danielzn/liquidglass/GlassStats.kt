@@ -11,7 +11,7 @@ object GlassStats {
 
     /** Measuring: controls on a glass panel share the panel's backdrop (default) or each record their own. */
     @JvmStatic fun setSharedBackdrops(on: Boolean) {
-        if (android.os.Build.VERSION.SDK_INT >= 33) SharedBackdrop.enabled = on
+        if (android.os.Build.VERSION.SDK_INT >= 31) SharedBackdrop.enabled = on
     }
     /** WindowBackdrop: frames its source window drew while observed, and copies made of it. */
     @JvmField var windowDraws = 0

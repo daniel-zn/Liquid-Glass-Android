@@ -65,6 +65,7 @@ open class LiquidGlassChipGroup @JvmOverloads constructor(
     /** 单选：选中一个时其余自动取消。打开时如果已经选了多个，只保留第一个 */
     var isSingleSelection = false
         set(value) {
+            if (field == value) return
             field = value
             if (value) {
                 val first = checkedChips().firstOrNull()
@@ -217,66 +218,61 @@ open class LiquidGlassChipGroup @JvmOverloads constructor(
 
     // ==================== 流式排布 ====================
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val widthMode = MeasureSpec.getMode(widthMeasureSpec)
-        val widthSize = MeasureSpec.getSize(widthMeasureSpec)
-        val limit = if (isSingleLine || widthMode == MeasureSpec.UNSPECIFIED) {
-            Int.MAX_VALUE
-        } else {
-            widthSize - paddingEnd
-        }
+    /**
+     * 依次排开量好的 chip，放不下（右边超过 [limit]）就换行；[place] 收到每个 chip 占的格子（含外边距）的
+     * 起始边和上边。测量和布局走同一遍，所以两边的换行不会对不上。结果放进 [flowEnd] / [flowBottom]
+     */
+    private inline fun flow(limit: Int, prepare: (View) -> Unit, place: (View, Int, Int) -> Unit) {
         var x = paddingStart
         var y = paddingTop
         var lineHeight = 0
-        var maxRight = paddingStart
+        flowEnd = x
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             if (child.visibility == View.GONE) continue
-            measureChildWithMargins(child, widthMeasureSpec, 0, heightMeasureSpec, 0)
+            prepare(child)
             val lp = child.layoutParams as MarginLayoutParams
             val w = child.measuredWidth + lp.marginStart + lp.marginEnd
-            val h = child.measuredHeight + lp.topMargin + lp.bottomMargin
-            if (x > paddingStart && x + w > limit) {
+            if (!isSingleLine && x > paddingStart && x + w > limit) {
                 x = paddingStart
                 y += lineHeight + chipSpacingVertical
                 lineHeight = 0
             }
+            place(child, x, y)
             x += w
-            maxRight = max(maxRight, x)
-            lineHeight = max(lineHeight, h)
+            flowEnd = max(flowEnd, x)
+            lineHeight = max(lineHeight, child.measuredHeight + lp.topMargin + lp.bottomMargin)
             x += chipSpacingHorizontal
         }
+        flowBottom = y + lineHeight
+    }
+
+    private var flowEnd = 0
+    private var flowBottom = 0
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val limit = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            Int.MAX_VALUE
+        } else {
+            MeasureSpec.getSize(widthMeasureSpec) - paddingEnd
+        }
+        flow(limit, { measureChildWithMargins(it, widthMeasureSpec, 0, heightMeasureSpec, 0) }) { _, _, _ -> }
         setMeasuredDimension(
-            resolveSize(maxRight + paddingEnd, widthMeasureSpec),
-            resolveSize(y + lineHeight + paddingBottom, heightMeasureSpec)
+            resolveSize(flowEnd + paddingEnd, widthMeasureSpec),
+            resolveSize(flowBottom + paddingBottom, heightMeasureSpec)
         )
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val width = r - l
         val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
-        val limit = if (isSingleLine) Int.MAX_VALUE else width - paddingEnd
-        var x = paddingStart
-        var y = paddingTop
-        var lineHeight = 0
-        for (i in 0 until childCount) {
-            val child = getChildAt(i)
-            if (child.visibility == View.GONE) continue
-            val lp = child.layoutParams as MarginLayoutParams
-            val w = child.measuredWidth + lp.marginStart + lp.marginEnd
-            val h = child.measuredHeight + lp.topMargin + lp.bottomMargin
-            if (x > paddingStart && x + w > limit) {
-                x = paddingStart
-                y += lineHeight + chipSpacingVertical
-                lineHeight = 0
-            }
+        flow(width - paddingEnd, {}) { child, x, y ->
             // 按"起始边"排，RTL 时整体镜像
+            val lp = child.layoutParams as MarginLayoutParams
             val start = x + lp.marginStart
             val left = if (rtl) width - start - child.measuredWidth else start
             val top = y + lp.topMargin
             child.layout(left, top, left + child.measuredWidth, top + child.measuredHeight)
-            x += w + chipSpacingHorizontal
-            lineHeight = max(lineHeight, h)
         }
     }
 

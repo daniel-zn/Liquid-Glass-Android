@@ -16,7 +16,7 @@ Drop it into the View hierarchy you already have. **No Compose migration require
 一个普通 `View`，直接放进你现有的 View 层级，**不需要迁移到 Compose**。
 
 [![Download demo APK](https://img.shields.io/badge/Demo%20APK-download-success?logo=android&logoColor=white)](https://github.com/QWEA0/Liquid-Glass-Android/releases/latest)
-[![JitPack](https://jitpack.io/v/QWEA0/Liquid-Glass-Android.svg)](https://jitpack.io/#QWEA0/Liquid-Glass-Android)
+[![JitPack](https://jitpack.io/v/daniel-zn/Liquid-Glass-Android.svg)](https://jitpack.io/#daniel-zn/Liquid-Glass-Android)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%20View-green.svg)](https://developer.android.com)
 [![API](https://img.shields.io/badge/API-24%2B-brightgreen.svg)](https://android-arsenal.com/api?level=24)
@@ -148,11 +148,28 @@ Add the dependency:
 
 ```kotlin
 dependencies {
-    implementation("com.github.QWEA0:liquidglass:v2.0.11")
+    implementation("com.github.daniel-zn:Liquid-Glass-Android:main-SNAPSHOT")
 }
 ```
 
+`main-SNAPSHOT` is the latest commit on `main`; put a commit's hash there to stay on one version.
+
 The library ships as the `:liquidglass` module (AAR with prebuilt native `.so` for arm64-v8a / armeabi-v7a); the `:app` module in this repo is the demo.
+
+### ⬆️ Upgrading from 2.x
+
+The CPU pipeline was rewritten, and its internals are no longer public:
+
+- **Gone:** `AdvancedFastBlur`, `AsyncRenderer`, `BitmapPool`, `ChromaticAberrationEffect`,
+  `ChromaticDispersionEffect`, `DispersionMapGenerator`, `DisplacementMapGenerator`, `EnhancedBlurEffect`,
+  `NativeChromaticAberration`, `NativeChromaticDispersion`, `Vec2`. `LiquidGlassView` and `LiquidGlassDrawable`
+  do all of this themselves. `NativeGauss` has one `blur` left in place of its seven.
+- **Delete these calls, they have no replacement:** `EdgeHighlightEffect.cleanup()`,
+  `LiquidGlassView.chromaticAberrationMode`, `LiquidGlassView.aberrationUseBilinearInterpolation`,
+  `STALL_MS` of `DecodedVideoBackdrop`.
+- **Looks different:** below API 33 `CLEAR` glass dims its backdrop by 16 %, as it does above, and the blur of
+  API 31–32 shows the material's tint.
+- **Draws less:** glass follows views that move or change behind it by itself, and a window at rest draws no frames.
 
 ### 🚀 Quick Start
 
@@ -214,9 +231,9 @@ class MainActivity : AppCompatActivity() {
 
         val glass = findViewById<LiquidGlassView>(R.id.glass)
 
-        // REQUIRED whenever the backdrop moves, or the glass itself moves.
-        // Defaults to false — forgetting this is the #1 integration mistake:
-        // the backdrop is captured once and the glass looks frozen.
+        // From API 31 on the glass follows whatever changes behind it by itself. Below that every
+        // update is a capture on the CPU, so there you have to ask for it, or the glass looks frozen.
+        // It costs nothing while nothing changes.
         glass.enableDynamicBackground = true
     }
 }
@@ -253,7 +270,6 @@ glass.setSecondaryShape(bubbleRect, cornerRadiusPx = 44f, smoothing = 40f)
 glass.blurAmount = 0.0625f
 glass.saturation = 140f
 glass.aberrationIntensity = 2f
-glass.blurMethod = BlurMethod.SMART         // see the enum table below for valid names
 ```
 
 ### 🎛️ Customization Options
@@ -263,7 +279,7 @@ pipeline; below API 33 they are accepted and silently ignored — no exception i
 
 | Property | Type | Default | Range | Notes |
 |---|---|---|---|---|
-| `enableDynamicBackground` | Boolean | `false` | — | **Set to `true`** if the backdrop or the glass moves. Otherwise the backdrop is captured once. |
+| `enableDynamicBackground` | Boolean | `false` | — | Keeps the backdrop up to date where the glass doesn't by itself: **below API 31**, and for a `backdropSource` in **another window** (glass in a dialog). Nothing is drawn while nothing changes. |
 | `cornerRadius` | Float | `999f` | px | `999f` = pill. The SDF tracks this, so refraction follows the radius. |
 | `material` | `GlassMaterial` | `REGULAR` | — | **33+** `REGULAR` = readability first · `CLEAR` = over media |
 | `refractionHeight` | Float | `160f` | 0–300 px | **33+** How far inward the sample point sits right at the rim. The displacement decays inward along the `refractionFalloff` profile |
@@ -287,7 +303,6 @@ pipeline; below API 33 they are accepted and silently ignored — no exception i
 | `elasticity` | Float | `0.15f` | — | Touch spring response |
 | `enablePressEffect` | Boolean | `true` | — | Press feedback: scale to `pressScale`, elastic stretch while dragging, lens press deformation (API 33+) |
 | `pressScale` | Float | `0.95f` | 0.5–1.5 | Scale while pressed. Below 1 shrinks, above 1 grows like iOS 26 interactive glass. Uses the View transform, so it may overflow the layout bounds; set `clipChildren="false"` on the parent if the glass touches the parent's edge |
-| `blurMethod` | `BlurMethod` | `SMART` | — | See enum table below |
 | `enableBackdropBlur` | Boolean | `true` | — | |
 | `enableChromaticAberration` | Boolean | `true` | — | Classic pipeline |
 | `enableChromaticDispersion` | Boolean | `false` | — | Physical dispersion (classic pipeline) |
@@ -296,8 +311,8 @@ pipeline; below API 33 they are accepted and silently ignored — no exception i
 | `edgeHighlightBorderWidth` | Float | `1.5f` | px | |
 | `edgeHighlightOpacity` | Float | `100f` | 0–100 | |
 | `accessibilityMode` | `GlassAccessibilityMode` | `AUTO` | — | `AUTO` honours system high-contrast / reduced-motion / battery saver |
-| `downsampleScale` | Int | `2` | — | Higher = faster, softer |
-| `highQualityBlur` | Boolean | `false` | — | |
+| `globalDownsampleFactor` | Float | `1f` | 0.25–1 | CPU pipeline: upper bound of the scale everything is processed at. The blur already picks the smallest scale that doesn't show |
+| `highQualityBlur` | Boolean | `false` | — | CPU pipeline: blur in linear light, which keeps small highlights bright |
 | `collectFrameStats` | Boolean | `true` | — | Profiling aid; turn off in production |
 | `glassAppearanceListener` | `((Boolean) -> Unit)?` | `null` | — | Fires when backdrop luminance flips light/dark |
 | `backdropSource` | `View?` | `null` | — | Backdrop to capture. `null` = the direct parent. Set it to read a view anywhere in the tree — keeps the GPU pipeline |
@@ -319,7 +334,6 @@ Exact spelling — invented constants are the usual cause of a failed build.
 
 | Enum | Valid values |
 |---|---|
-| `BlurMethod` | `BOX_BLUR` · `BOX_BLUR_CPP` · `IIR_GAUSSIAN` · `IIR_GAUSSIAN_NEON` · `SMART` · `DOWNSAMPLE` |
 | `GlassMaterial` | `REGULAR` · `CLEAR` |
 | `GlassAccessibilityMode` | `AUTO` · `FORCE_FULL` · `FORCE_OPAQUE` |
 | `ScrollEdgeBlurView.Edge` | `TOP` · `BOTTOM` |
@@ -332,7 +346,7 @@ Exact spelling — invented constants are the usual cause of a failed build.
 | `setSecondaryShape(rect: RectF?, cornerRadiusPx: Float = 999f, smoothing: Float = 48f)` | **33+** Two shapes blend with smooth-min, like mercury |
 | `setGlassTint(color: Int, strength: Float)` | Colour the glass; `strength` 0–1 replaces the alpha carried by `color` |
 | `setBackdropSource(source: View?)` | Capture any view instead of the direct parent — free of the hierarchy, **keeps the GPU pipeline** |
-| `setCustomBackdropCapture(capture: (RectF) -> Bitmap?)` | Supply your own backdrop bitmap. Forces the CPU pipeline — prefer `setBackdropSource` |
+| `setCustomBackdropCapture(capture: ((RectF) -> Bitmap?)?)` | Supply your own backdrop bitmap. Forces the CPU pipeline — prefer `setBackdropSource` |
 | `refreshAccessibilityState()` | Re-read system accessibility settings |
 
 `ScrollEdgeBlurView` — progressive scroll-edge blur: `edge`, `maxBlurRadius`,
@@ -362,20 +376,18 @@ between light and dark to match the backdrop, until you set an explicit color.
 See [docs/LIQUID_GLASS_V2.md](docs/LIQUID_GLASS_V2.md) for the full lens-pipeline documentation.
 
 > **Using an AI coding agent?** [llms.txt](llms.txt) is a condensed, machine-readable digest of
-> this API, and [AGENTS.md](AGENTS.md) has an integration checklist plus the mistakes agents
-> most often make with this library.
+> this API, with the mistakes agents most often make with this library.
 
 ### ❓ FAQ
 
 **How do I add iOS 26 Liquid Glass to an existing Android XML layout?**
 Add the JitPack repo and the `:liquidglass` dependency, then put a
 `com.danielzn.liquidglass.LiquidGlassView` in your layout over some background content and
-set `enableDynamicBackground = true`. Full snippet in [Quick Start](#-quick-start).
+set `enableDynamicBackground = true` (needed below API 31). Full snippet in [Quick Start](#-quick-start).
 
 **How do I put glass over a `ScrollView` / `RecyclerView`?**
 The glass captures its **direct parent**, so the scrolling content must be in that parent —
-put the `ScrollView` and the glass in one `FrameLayout`, glass declared last, and set
-`enableDynamicBackground = true` so it keeps up with the scroll. If they can't share a parent,
+put the `ScrollView` and the glass in one `FrameLayout`, glass declared last. If they can't share a parent,
 set `backdropSource` to the scrolling view instead: the glass then reads that view from
 anywhere in the tree, the overlap is computed from screen coordinates, and scrolling it
 repaints the glass automatically. Note that glass inside a `ScrollView` scrolling *with* the
@@ -414,9 +426,9 @@ from the in-activity case:
    and any `windowAnimationStyle`) is a SurfaceFlinger transform — the view tree never
    redraws, `getLocationOnScreen` never changes, and the refraction freezes on the last
    pre-animation frame while the surface slides. Disable it (`window.setWindowAnimations(0)`)
-   and animate a view inside the window instead, calling `glass.invalidate()` each frame so
-   the display list is re-recorded. Same for `BottomSheetBehavior` drags — it moves the sheet
-   with `offsetTopAndBottom`, which doesn't re-record children, so invalidate from `onSlide`.
+   and animate a view inside the window instead: the glass notices that it moved, also when
+   `BottomSheetBehavior` drags it. Set `enableDynamicBackground = true` if the activity below
+   changes while the dialog is open.
 3. **Clear the window backgrounds,** or the glass sits on the dialog's opaque background.
    For `BottomSheetDialog` that means the window, `container`, `coordinator` and
    `design_bottom_sheet`; edge-to-edge has to come from the *theme* (`enableEdgeToEdge`),
@@ -431,7 +443,7 @@ built for Compose and is more mature. This library exists for the View system.
 
 **I added the view but I don't see any effect. Why?**
 Three usual causes, in order of likelihood:
-1. `enableDynamicBackground` is still `false`, so the backdrop was captured once.
+1. Below API 31, or in a dialog: `enableDynamicBackground` is still `false`, so the backdrop was captured once.
 2. Nothing is drawn behind the glass — it samples its parent's backdrop, so it needs a
    sibling painted before it in an overlapping parent.
 3. The backdrop is a flat colour or a smooth gradient. **Refraction and dispersion are
@@ -439,7 +451,7 @@ Three usual causes, in order of likelihood:
 
 **Does it work below Android 13 (API 33)?**
 Yes, down to API 24. Below 33 the AGSL lens pipeline is unavailable, so the library falls
-back to a C++/NEON blur + chromatic aberration pipeline. The 2.0 properties are accepted
+back to a blur + chromatic aberration pipeline (GPU blur from API 31, C++ below). The 2.0 properties are accepted
 and ignored rather than throwing, so you don't need `Build.VERSION` guards.
 
 **Is it free for commercial use?**
@@ -447,14 +459,13 @@ Yes. MIT — keep the copyright notice, nothing else required.
 
 **What's the performance cost?**
 On a 2024-class device the AGSL pipeline runs the lens in well under 1 ms per frame at 60 fps
-(the demo app's overlay reports live `FrameStats`). The classic pipeline is heavier; tune
-`downsampleScale` and `blurMethod` if you need headroom.
+(the demo app's overlay reports live `FrameStats`). The CPU pipeline (below API 31) is heavier, but only
+runs when something behind the glass changed; lower `globalDownsampleFactor` if you need headroom.
 
-**Why is the artifact `com.github.QWEA0:liquidglass`?**
-The `:liquidglass` module publishes under the group `com.github.QWEA0`, so that is the
-coordinate JitPack serves. JitPack also aliases the same AAR as
-`com.github.QWEA0:Liquid-Glass-Android:v2.0.11` — either resolves to the library. The
-multi-module form `com.github.QWEA0.Liquid-Glass-Android:liquidglass` does **not** exist.
+**Why not `com.github.QWEA0:liquidglass`?**
+That is the upstream project. Its classes are in `com.example.liquidglass`, those here in
+`com.danielzn.liquidglass`, so the examples in this README don't compile against it. JitPack builds this
+repository as `com.github.daniel-zn:Liquid-Glass-Android`.
 
 ### 🏗️ Architecture
 
@@ -472,23 +483,21 @@ multi-module form `com.github.QWEA0.Liquid-Glass-Android:liquidglass` does **not
 - `LiquidGlassToast` - Glass toast in its own window, above dialogs and bottom sheets
 - `LiquidGlassDialogBuilder` - Material dialog builder that wraps the dialog panel in glass
 - `GlassAccessibility` - Reduce-transparency / reduce-motion / battery-saver detection
-- `EnhancedBlurEffect` - Multi-algorithm blur engine (Box, IIR Gaussian, Downsample)
-- `ChromaticAberrationEffect` - RGB channel separation processor
+- `BackdropNode` / `SourceSnapshot` - GPU recording of the backdrop, made again only when what is behind the glass changed
+- `CpuGlass` - CPU pipeline below API 31: capture, blur, aberration, each only when its input changed
 - `EdgeHighlightEffect` - Dynamic light reflection renderer (classic pipeline)
-- `AsyncRenderer` - Background thread rendering for smooth performance
 
-**Native Optimization:**
-- `gauss_iir_neon.cpp` - ARM NEON SIMD accelerated IIR Gaussian blur
-- `chromatic_aberration.cpp` - Hardware-accelerated RGB separation
-- `boxblur.cpp` - Fast box blur implementation
+**Native code:** `glass.cpp`, one file: Gaussian blur, displacement map, aberration, dispersion
+
+**Checks:** `verify/` holds the property tests of the native kernels, the proofs, and the list of
+invariants the code relies on (`verify/INVARIANTS.md`); `verify/run.sh` runs what needs no device
 
 ### 📊 Performance
 
 - **GPU Lens Pipeline (API 33+)**: single-pass AGSL via RenderEffect — zero bitmap allocation, zero readback; ~0.06 ms CPU record cost per frame, steady 60 fps measured on device
-- **Optimized Rendering**: Smart caching with 3-layer strategy (backdrop → blur → final)
-- **Native Acceleration**: ARM NEON SIMD for 4-8x performance boost (classic pipeline)
-- **Adaptive Quality**: Automatic downsampling for smooth 60fps on mid-range devices
-- **Memory Efficient**: Bitmap pooling and automatic resource recycling
+- **Nothing changed, nothing done**: a window at rest draws no frames. The backdrop is recorded again only when what is behind the glass changed; presses and moving light only change the effect on it
+- **Glass over glass**: every pane is rendered once a frame, however many others show it, so a frame grows in proportion to the panes (it used to double with each one)
+- **CPU pipeline (below API 31)**: about 33 ARM64 instructions a pixel for blur and aberration at the default settings, 12 at the largest blur (it was 209); a backdrop that didn't change isn't processed again
 
 ### 🔧 Requirements
 
@@ -587,7 +596,7 @@ Inspired by the glassmorphism design trend and liquid-glass-react library.
 完整透镜管线文档见 [docs/LIQUID_GLASS_V2.md](docs/LIQUID_GLASS_V2.md)。
 
 > **在用 AI 编程助手？**[llms.txt](llms.txt) 是这套 API 的机器可读精简版，
-> [AGENTS.md](AGENTS.md) 里有接入清单和 agent 最常犯的几个错。
+> 里面也列了 agent 最常犯的几个错。
 
 ### 📱 演示
 
@@ -636,11 +645,26 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.github.QWEA0:liquidglass:v2.0.11")
+    implementation("com.github.daniel-zn:Liquid-Glass-Android:main-SNAPSHOT")
 }
 ```
 
+`main-SNAPSHOT` 指 `main` 分支的最新提交；要固定版本，换成某个提交的哈希。
+
 库以 `:liquidglass` 模块发布（AAR，内含 arm64-v8a / armeabi-v7a 预编译 `.so`）；仓库中的 `:app` 为演示工程。
+
+### ⬆️ 从 2.x 升级
+
+CPU 管线已重写，其内部实现不再公开：
+
+- **已移除：** `AdvancedFastBlur`、`AsyncRenderer`、`BitmapPool`、`ChromaticAberrationEffect`、
+  `ChromaticDispersionEffect`、`DispersionMapGenerator`、`DisplacementMapGenerator`、`EnhancedBlurEffect`、
+  `NativeChromaticAberration`、`NativeChromaticDispersion`、`Vec2`。这些工作由 `LiquidGlassView` 和
+  `LiquidGlassDrawable` 自行完成。`NativeGauss` 原有的七个模糊函数合并为一个 `blur`。
+- **直接删掉即可，没有替代：** `EdgeHighlightEffect.cleanup()`、`LiquidGlassView.chromaticAberrationMode`、
+  `LiquidGlassView.aberrationUseBilinearInterpolation`、`DecodedVideoBackdrop` 的 `STALL_MS`。
+- **外观变化：** API 33 以下 `CLEAR` 玻璃会把背景压暗 16 %（与 33+ 一致）；API 31–32 的模糊路径会显示材质着色。
+- **绘制更少：** 玻璃会自动跟随背后移动或变化的视图；窗口静止时不绘制任何帧。
 
 ### 🚀 快速开始
 
@@ -701,9 +725,8 @@ class MainActivity : AppCompatActivity() {
 
         val glass = findViewById<LiquidGlassView>(R.id.glass)
 
-        // 背景会动、或者玻璃自己会动时【必须】开启。
-        // 默认 false —— 漏掉这行是最常见的接入错误：
-        // 背景只会被捕获一次，玻璃看起来像是冻住了。
+        // API 31 起，玻璃会自动跟随背后的一切变化。更低版本每次更新都要在 CPU 上捕获，
+        // 所以需要显式开启，否则玻璃看起来像是冻住了。画面静止时没有任何开销。
         glass.enableDynamicBackground = true
     }
 }
@@ -740,7 +763,6 @@ glass.setSecondaryShape(bubbleRect, cornerRadiusPx = 44f, smoothing = 40f)
 glass.blurAmount = 0.0625f
 glass.saturation = 140f
 glass.aberrationIntensity = 2f
-glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 ```
 
 ### 🎛️ 自定义选项
@@ -750,7 +772,7 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 
 | 属性 | 类型 | 默认值 | 范围 | 说明 |
 |---|---|---|---|---|
-| `enableDynamicBackground` | Boolean | `false` | — | 背景或玻璃会动时**必须设为 `true`**，否则背景只捕获一次 |
+| `enableDynamicBackground` | Boolean | `false` | — | 在玻璃不会自动跟随的地方保持背景更新：**API 31 以下**，以及 `backdropSource` 在**另一个 window**（弹窗里的玻璃）。画面静止时不绘制 |
 | `cornerRadius` | Float | `999f` | px | `999f` = 药丸形。SDF 跟随此值，折射随圆角变化 |
 | `material` | `GlassMaterial` | `REGULAR` | — | **33+** `REGULAR` 重可读性 · `CLEAR` 覆盖媒体 |
 | `refractionHeight` | Float | `160f` | 0–300 px | **33+** 贴边处采样点往内走的距离。位移沿 `refractionFalloff` 决定的剖面往内衰减 |
@@ -774,7 +796,6 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 | `elasticity` | Float | `0.15f` | — | 触摸弹性响应 |
 | `enablePressEffect` | Boolean | `true` | — | 按压反馈：缩放到 `pressScale`、拖拽弹性拉伸、透镜按压形变（API 33+） |
 | `pressScale` | Float | `0.95f` | 0.5–1.5 | 按住时的缩放。小于 1 缩小，大于 1 像 iOS 26 交互玻璃那样放大。走 View 变换，可以溢出自身布局边界；玻璃贴着父容器边缘时给父容器设 `clipChildren="false"` |
-| `blurMethod` | `BlurMethod` | `SMART` | — | 合法值见下表 |
 | `enableBackdropBlur` | Boolean | `true` | — | |
 | `enableChromaticAberration` | Boolean | `true` | — | 经典管线 |
 | `enableChromaticDispersion` | Boolean | `false` | — | 物理色散（经典管线） |
@@ -783,8 +804,8 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 | `edgeHighlightBorderWidth` | Float | `1.5f` | px | |
 | `edgeHighlightOpacity` | Float | `100f` | 0–100 | |
 | `accessibilityMode` | `GlassAccessibilityMode` | `AUTO` | — | `AUTO` 尊重系统高对比度 / 移除动画 / 省电模式 |
-| `downsampleScale` | Int | `2` | — | 越大越快越软 |
-| `highQualityBlur` | Boolean | `false` | — | |
+| `globalDownsampleFactor` | Float | `1f` | 0.25–1 | CPU 管线：处理分辨率的上限。模糊本来就会自己选看不出差别的最小分辨率 |
+| `highQualityBlur` | Boolean | `false` | — | CPU 管线：在线性光下模糊，小的亮点不会变暗 |
 | `collectFrameStats` | Boolean | `true` | — | 性能分析用，生产环境关掉 |
 | `glassAppearanceListener` | `((Boolean) -> Unit)?` | `null` | — | 背景明暗翻转时回调 |
 | `backdropSource` | `View?` | `null` | — | 背景来源视图。`null` = 直接父容器；指定后可捕获树中任意位置的视图，且保留 GPU 管线 |
@@ -806,7 +827,6 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 
 | 枚举 | 合法值 |
 |---|---|
-| `BlurMethod` | `BOX_BLUR` · `BOX_BLUR_CPP` · `IIR_GAUSSIAN` · `IIR_GAUSSIAN_NEON` · `SMART` · `DOWNSAMPLE` |
 | `GlassMaterial` | `REGULAR` · `CLEAR` |
 | `GlassAccessibilityMode` | `AUTO` · `FORCE_FULL` · `FORCE_OPAQUE` |
 | `ScrollEdgeBlurView.Edge` | `TOP` · `BOTTOM` |
@@ -819,7 +839,7 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 | `setSecondaryShape(rect: RectF?, cornerRadiusPx: Float = 999f, smoothing: Float = 48f)` | **33+** 双形状 smin 黏连合并 |
 | `setGlassTint(color: Int, strength: Float)` | 给玻璃染色，`strength` 0–1 取代 `color` 自带的 alpha |
 | `setBackdropSource(source: View?)` | 捕获指定视图而非直接父容器，摆脱层级约束，**保留 GPU 管线** |
-| `setCustomBackdropCapture(capture: (RectF) -> Bitmap?)` | 自己提供背景位图。会强制回退 CPU 管线，优先用 `setBackdropSource` |
+| `setCustomBackdropCapture(capture: ((RectF) -> Bitmap?)?)` | 自己提供背景位图。会强制回退 CPU 管线，优先用 `setBackdropSource` |
 | `refreshAccessibilityState()` | 重新读取系统无障碍设置 |
 
 `ScrollEdgeBlurView` —— 滚动边缘渐进模糊：`edge`、`maxBlurRadius`、`bindScrollView(view)`。
@@ -851,11 +871,11 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 **怎么在已有的 Android XML 布局里加 iOS 26 液态玻璃？**
 加上 JitPack 仓库和 `:liquidglass` 依赖，在布局里把
 `com.danielzn.liquidglass.LiquidGlassView` 放在某个背景内容之上，然后设
-`enableDynamicBackground = true`。完整代码见[快速开始](#-快速开始)。
+`enableDynamicBackground = true`（API 31 以下需要）。完整代码见[快速开始](#-快速开始)。
 
 **怎么在 `ScrollView` / `RecyclerView` 上面加玻璃？**
 玻璃捕获的是**直接父容器**，所以滚动内容必须在这个父容器里：把 `ScrollView` 和玻璃放进
-同一个 `FrameLayout`、玻璃写在后面，再设 `enableDynamicBackground = true` 让它跟上滚动。
+同一个 `FrameLayout`、玻璃写在后面。
 如果两者没法放在同一个父容器里，就把 `backdropSource` 指向那个滚动视图——玻璃可以待在树的
 任意位置，覆盖区域按屏幕坐标实时算，滚动时自动重绘。另外，玻璃如果是**跟着内容一起滚动**的，
 它看到的背景本来就不变，这是物理正确的结果，不是 bug。
@@ -887,9 +907,9 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
 2. **别用 window 动画。** window 动画（`BottomSheetDialog` 的默认行为，以及任何
    `windowAnimationStyle`）是 SurfaceFlinger 层的变换，window 内的 view 树全程不重绘，
    `getLocationOnScreen` 不变，折射就冻在动画前的最后一帧被 surface 拖着走。
-   关掉它（`window.setWindowAnimations(0)`），改成动 window 内部的 view，并逐帧
-   `glass.invalidate()` 强制重录 display list。`BottomSheetBehavior` 拖拽同理——它用
-   `offsetTopAndBottom` 挪容器，不会重录子视图，需要在 `onSlide` 里重绘。
+   关掉它（`window.setWindowAnimations(0)`），改成动 window 内部的 view：玻璃会发现自己被移动了，
+   `BottomSheetBehavior` 拖拽时也一样。弹窗打开期间底下的 Activity 还会变化的话，
+   设 `enableDynamicBackground = true`。
 3. **清掉 window 的各层底色**，否则玻璃是坐在对话框的不透明背景上。`BottomSheetDialog`
    要清 window、`container`、`coordinator` 和 `design_bottom_sheet` 四层；edge-to-edge
    必须由**主题**给（`enableEdgeToEdge`），因为对话框在构造时就读了它。另外把 `dimAmount`
@@ -902,27 +922,26 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
 
 **加上了但看不到任何效果，为什么？**
 三个常见原因，按概率排序：
-1. `enableDynamicBackground` 还是 `false`，背景只被捕获了一次。
+1. API 31 以下或在弹窗里：`enableDynamicBackground` 还是 `false`，背景只被捕获了一次。
 2. 玻璃背后什么都没画。它采样的是父容器的背景，需要在重叠父容器里有个排在它前面的兄弟视图。
 3. 背景是纯色或平滑渐变。**没有高频细节就看不出折射和色散**，
    请用图标网格、文字或照片测试。
 
 **Android 13（API 33）以下能用吗？**
-能，最低支持到 API 24。低于 33 时没有 AGSL 透镜管线，会降级到 C++/NEON 的
-模糊 + 色差管线。2.0 的属性会被接受并忽略而不是抛异常，所以不需要写 `Build.VERSION` 判断。
+能，最低支持到 API 24。低于 33 时没有 AGSL 透镜管线，会降级到
+模糊 + 色差管线（API 31 起 GPU 模糊，更低版本用 C++）。2.0 的属性会被接受并忽略而不是抛异常，所以不需要写 `Build.VERSION` 判断。
 
 **可以商用吗？**
 可以。MIT 协议，保留版权声明即可，没有其他要求。
 
 **性能开销多大？**
 2024 年前后的设备上，AGSL 管线在 60 fps 下每帧透镜耗时远低于 1 ms
-（demo app 的悬浮窗会实时显示 `FrameStats`）。经典管线更重一些，
-需要余量时调 `downsampleScale` 和 `blurMethod`。
+（demo app 的悬浮窗会实时显示 `FrameStats`）。CPU 管线（API 31 以下）更重一些，
+但只在玻璃背后的画面变化时才计算；需要余量时调低 `globalDownsampleFactor`。
 
-**为什么依赖坐标是 `com.github.QWEA0:liquidglass`？**
-`:liquidglass` 模块以 `com.github.QWEA0` 为 group 发布，JitPack 对外提供的就是这个坐标。
-同一个 AAR 还有一份别名 `com.github.QWEA0:Liquid-Glass-Android:v2.0.11`，两者等价。
-多模块写法 `com.github.QWEA0.Liquid-Glass-Android:liquidglass` **不存在**。
+**为什么不是 `com.github.QWEA0:liquidglass`？**
+那是上游项目，包名是 `com.example.liquidglass`；这里的包名是 `com.danielzn.liquidglass`，
+本文的示例无法用它编译。JitPack 上本仓库的坐标是 `com.github.daniel-zn:Liquid-Glass-Android`。
 
 ### 🏗️ 架构
 
@@ -940,23 +959,22 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
 - `LiquidGlassToast` - 自带 window、叠在弹窗和底部弹层之上的玻璃 Toast
 - `LiquidGlassDialogBuilder` - 把弹窗面板套进玻璃的 Material 弹窗构建器
 - `GlassAccessibility` - 降低透明度/减弱动效/省电模式检测
-- `EnhancedBlurEffect` - 多算法模糊引擎（Box、IIR 高斯、降采样）
-- `ChromaticAberrationEffect` - RGB 通道分离处理器
+- `BackdropNode` / `SourceSnapshot` - 背景的 GPU 录制，只在玻璃背后的内容变化时重录
+- `CpuGlass` - API 31 以下的 CPU 管线：捕获、模糊、色差，各自只在输入变化时重算
 - `EdgeHighlightEffect` - 动态光线反射渲染器（经典管线）
-- `AsyncRenderer` - 后台线程渲染，保证流畅性能
 
-**原生优化：**
-- `gauss_iir_neon.cpp` - ARM NEON SIMD 加速的 IIR 高斯模糊
-- `chromatic_aberration.cpp` - 硬件加速的 RGB 分离
-- `boxblur.cpp` - 快速盒式模糊实现
+**原生代码：** `glass.cpp` 一个文件：高斯模糊、位移贴图、色差、色散
+
+**验证：** `verify/` 里是原生核的性质测试、形式化证明，以及代码依赖的不变量清单
+（`verify/INVARIANTS.md`）；`verify/run.sh` 运行其中不需要设备的部分
 
 ### 📊 性能
 
 - **GPU 透镜管线（API 33+）**：单 pass AGSL + RenderEffect——零 Bitmap 分配、零像素回读；真机实测每帧 CPU 录制开销约 0.06ms，稳定 60fps
-- **优化渲染**：智能三层缓存策略（背景 → 模糊 → 最终结果）
-- **原生加速**：ARM NEON SIMD 提供 4-8 倍性能提升（经典管线）
-- **自适应质量**：自动降采样，在中端设备上保持流畅 60fps
-- **内存高效**：位图池和自动资源回收
+- **没变就不做**：静止的窗口不绘制任何帧。只有玻璃背后的内容变化时才重录背景，按压和移动的光源只改它上面的效果
+- **玻璃叠玻璃**：每块玻璃每帧只渲染一次，不管有多少块玻璃透出它，所以每帧耗时与玻璃数量成正比（以前每多一块就翻倍）
+- **CPU 管线（API 31 以下）**：默认设置下模糊加色差约每像素 33 条 ARM64 指令，最大模糊时 12 条（以前是 209 条）；背景没变就不再处理
+- **小尺寸模糊**：在看不出差别的最小分辨率上模糊（半径 12 px 只处理 1/16 的像素，40 px 只处理 1/64）
 
 ### 🔧 要求
 

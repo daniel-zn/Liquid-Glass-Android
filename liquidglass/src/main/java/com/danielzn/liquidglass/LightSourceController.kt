@@ -19,7 +19,6 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.view.Surface
-import android.view.View
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -46,22 +45,27 @@ internal object LightSourceController : SensorEventListener {
     @Volatile var lightDirY = DEFAULT_Y
         private set
 
-    private val listeners = LinkedHashSet<View>()
+    private val listeners = LinkedHashSet<LiquidGlassView>()
     private var sensorManager: SensorManager? = null
     private var registered = false
+    /** 设备上没有可用的传感器：不再为每个视图重复查找 */
+    private var noSensor = false
     private var lastNotifiedX = DEFAULT_X
     private var lastNotifiedY = DEFAULT_Y
 
     /** 注册一个需要跟随光源重绘的视图（attach 时调用） */
-    fun register(view: View) {
+    fun register(view: LiquidGlassView) {
         synchronized(listeners) {
             if (!listeners.add(view)) return
-            if (!registered) {
+            if (!registered && !noSensor) {
                 val sm = view.context.applicationContext
                     .getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
                 val sensor = sm.getDefaultSensor(Sensor.TYPE_GRAVITY)
                     ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-                    ?: return
+                if (sensor == null) {
+                    noSensor = true
+                    return
+                }
                 sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
                 sensorManager = sm
                 registered = true
@@ -70,7 +74,7 @@ internal object LightSourceController : SensorEventListener {
     }
 
     /** 注销视图（detach 时调用）；最后一个视图注销后停用传感器 */
-    fun unregister(view: View) {
+    fun unregister(view: LiquidGlassView) {
         synchronized(listeners) {
             listeners.remove(view)
             if (listeners.isEmpty() && registered) {
@@ -135,7 +139,7 @@ internal object LightSourceController : SensorEventListener {
             lastNotifiedX = nx
             lastNotifiedY = ny
             synchronized(listeners) {
-                listeners.forEach { it.postInvalidateOnAnimation() }
+                listeners.forEach { it.redraw() }
             }
         }
     }

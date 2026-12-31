@@ -145,6 +145,7 @@ class LiquidGlassToast private constructor(private val activity: Activity) {
             blurAmount = 0.25f
             enableAdaptiveTint = true
             enableDynamicBackground = true
+            neverRests = true  // the windows below come and go
             enablePressEffect = false
             isClickable = false
             isFocusable = false

@@ -1,20 +1,6 @@
 /**
- * API 31+ 的全 GPU 背景渲染器
- *
- * 原理：
- * 1. 把父视图的绘制录制进一个 RenderNode（跳过玻璃视图自身）
- * 2. 在 RenderNode 上挂 RenderEffect 链（全部 GPU 执行）：
- *    模糊 → 色差（API 33+ RuntimeShader）→ 饱和度 colorFilter
- * 3. 直接 drawRenderNode 到目标画布
- *
- * 相比 CPU 管线的优势：
- * - 零 Bitmap 分配（无 GC 压力）
- * - 零 CPU 像素处理（模糊/色差由 GPU 完成）
- * - 零 GPU→CPU 回读（不经过软件 Canvas 截图）
- * - 背景是"活"的：滚动/动画背景无需任何缓存失效逻辑
- *
- * 色差着色器与 CPU 实现（ChromaticAberrationEffect）语义一致：
- * 从位移贴图读取 (dx, dy)，对 R/G/B 三通道分别加上各自的偏移量采样。
+ * API 31+ 的全 GPU 背景渲染器（不用透镜着色器时）：背景录制（[BackdropNode]）→ 模糊 → 色差（API 33+
+ * RuntimeShader）→ 饱和度。色差与 CPU 实现（glass.cpp 的 aberrate）用同一张位移贴图、同一套公式。
  */
 package com.danielzn.liquidglass
 
@@ -26,7 +12,6 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Path
 import android.graphics.RenderEffect
-import android.graphics.RenderNode
 import android.graphics.RuntimeColorFilter
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -44,31 +29,29 @@ internal class HardwareBackdropBlur {
         /**
          * 色差 AGSL 着色器
          *
-         * 与 CPU 实现对应关系：
-         * - baseDx = (mapR - 128) * scale / 255  ≈  (m.r - 0.5) * displacementScale
-         * - 每个通道在 x、y 上都加上自己的偏移量（channelOffsets 已含 intensity）
-         * - alpha 取原位置的值
+         * R/G 128 是零位移：(byte - 128) / 255 * displacementScale 像素；通道偏移沿位移方向，已含 intensity
          */
         private const val ABERRATION_AGSL = """
             uniform shader content;
             uniform shader dispMap;
-            uniform float2 dispCoordScale;
             uniform float displacementScale;
+            uniform float2 size;
             uniform float3 channelOffsets;
 
             half4 main(float2 coord) {
-                half4 m = dispMap.eval(coord * dispCoordScale);
-                float2 base = float2((float(m.r) - 0.5) * displacementScale,
-                                     (float(m.g) - 0.5) * displacementScale);
+                half4 m = dispMap.eval(coord);
+                float2 base = (float2(m.rg) - 128.0 / 255.0) * displacementScale;
                 // 通道偏移沿位移方向应用（标量直接相加会广播成 45° 对角偏移）
                 float bl = length(base);
                 float2 dir = float2(0.0);
                 if (bl > 0.001) {
                     dir = base / bl;
                 }
-                half r = content.eval(coord + base + dir * channelOffsets.x).r;
-                half g = content.eval(coord + base + dir * channelOffsets.y).g;
-                half b = content.eval(coord + base + dir * channelOffsets.z).b;
+                // 背景之外没有内容（读到的是透明黑），重复边缘像素，与 CPU 管线一致
+                float2 hi = size - 0.5;
+                half r = content.eval(clamp(coord + base + dir * channelOffsets.x, float2(0.5), hi)).r;
+                half g = content.eval(clamp(coord + base + dir * channelOffsets.y, float2(0.5), hi)).g;
+                half b = content.eval(clamp(coord + base + dir * channelOffsets.z, float2(0.5), hi)).b;
                 half a = content.eval(coord).a;
                 return half4(r, g, b, a);
             }
@@ -78,7 +61,7 @@ internal class HardwareBackdropBlur {
     /**
      * 色差参数（null = 不启用色差）
      *
-     * @param displacementMap 位移贴图（R=dx, G=dy，128 为零位移）
+     * @param displacementMap 位移贴图，与视图同尺寸（R=dx, G=dy，128 为零位移）
      * @param displacementScale 位移缩放（overLight 时调用方应减半）
      * @param redOffset 红色通道偏移（已乘 intensity）
      * @param greenOffset 绿色通道偏移（已乘 intensity）
@@ -92,7 +75,7 @@ internal class HardwareBackdropBlur {
         val blueOffset: Float
     )
 
-    private val renderNode = RenderNode("LiquidGlassBackdrop")
+    val backdrop = BackdropNode()
 
     /** 调试用 API 级别钳制（见 LiquidGlassView.debugApiLevelCap；影响 vibrancy 选择） */
     var debugApiLevelCap: Int = Int.MAX_VALUE
@@ -101,8 +84,6 @@ internal class HardwareBackdropBlur {
     private var lastBlurRadius = Float.NaN
     private var lastSaturation = Float.NaN
     private var lastAberration: AberrationParams? = null
-    private var lastWidth = 0
-    private var lastHeight = 0
     private var lastApiCap = Int.MAX_VALUE
     private var effectBuilt = false
 
@@ -110,11 +91,6 @@ internal class HardwareBackdropBlur {
 
     // API 36+ vibrancy 饱和度滤镜（非线性；不支持时回退 ColorMatrix）
     private var vibrancyFilter: RuntimeColorFilter? = null
-
-    private val location = IntArray(2)
-    private val parentLocation = IntArray(2)
-
-    private val backdropCapture = BackdropCapture()
 
     /**
      * 绘制处理后的背景到目标画布
@@ -138,56 +114,34 @@ internal class HardwareBackdropBlur {
         if (!canvas.isHardwareAccelerated) return false
         if (aberration != null && !supportsRuntimeShader()) return false
         // 背景来源：默认直接父容器，setBackdropSource 后为指定视图（可跨层级）
-        val parent = glassView.glassBackdropSource ?: return false
+        val source = glassView.glassBackdropSource ?: return false
         val width = glassView.width
         val height = glassView.height
         if (width <= 0 || height <= 0) return false
 
+        // Recorded and blurred as small as the radius allows; the effect chain only blurs when that is 1
+        val scale = GlassGeometry.recordScale(GlassGeometry.effectSigma(blurRadius))
+        val chainBlur = if (scale < 1f) 0f else blurRadius
         if (!effectBuilt ||
-            blurRadius != lastBlurRadius ||
+            chainBlur != lastBlurRadius ||
             saturation != lastSaturation ||
             aberration != lastAberration ||
-            width != lastWidth ||
-            height != lastHeight ||
             debugApiLevelCap != lastApiCap
         ) {
-            renderNode.setRenderEffect(buildEffect(blurRadius, saturation, aberration, width, height))
-            lastBlurRadius = blurRadius
+            backdrop.node.setRenderEffect(buildEffect(chainBlur, saturation, aberration))
+            lastBlurRadius = chainBlur
             lastSaturation = saturation
             lastAberration = aberration
-            lastWidth = width
-            lastHeight = height
             lastApiCap = debugApiLevelCap
             effectBuilt = true
         }
 
-        // 计算相对背景视图的偏移（用屏幕坐标差，兼容滚动容器与跨 window 的背景视图）
-        glassView.getLocationOnScreen(location)
-        parent.getLocationOnScreen(parentLocation)
-        val offsetX = (location[0] - parentLocation[0]).toFloat()
-        val offsetY = (location[1] - parentLocation[1]).toFloat()
-
-        renderNode.setPosition(0, 0, width, height)
-        val recordingCanvas = renderNode.beginRecording(width, height)
-        try {
-            recordingCanvas.translate(-offsetX, -offsetY)
-            glassView.glassCapturing = true
-            // ⚠️ 硬件画布上父视图绘制子视图走的是 updateDisplayListIfDirty，
-            // 不会经过 View.draw(Canvas)，所以 isCapturingBackdrop 拦截不到自己，
-            // 会对正在录制中的 RenderNode 重入 beginRecording 导致崩溃。
-            // 跳过自身、以及跨层级祖先的重入/成环处理都在 BackdropCapture 里。
-            try {
-                backdropCapture.draw(recordingCanvas, parent, glassView, glassView.glassUnderlay)
-            } finally {
-                glassView.glassCapturing = false
-            }
-        } finally {
-            renderNode.endRecording()
-        }
+        backdrop.locate(glassView, source, 0, 0)
+        backdrop.update(glassView, glassView, source, width, height, 0, scale, GlassGeometry.scaledBlurRadius(blurRadius, scale))
 
         val saveCount = canvas.save()
         canvas.clipPath(clipPath)
-        canvas.drawRenderNode(renderNode)
+        backdrop.draw(canvas, 0, 0)
         canvas.restoreToCount(saveCount)
         return true
     }
@@ -198,9 +152,7 @@ internal class HardwareBackdropBlur {
     private fun buildEffect(
         blurRadius: Float,
         saturation: Float,
-        aberration: AberrationParams?,
-        width: Int,
-        height: Int
+        aberration: AberrationParams?
     ): RenderEffect? {
         var effect: RenderEffect? = if (blurRadius > 0f) {
             RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
@@ -209,7 +161,7 @@ internal class HardwareBackdropBlur {
         }
 
         if (aberration != null && supportsRuntimeShader()) {
-            val aberrationEffect = buildAberrationEffect(aberration, width, height)
+            val aberrationEffect = buildAberrationEffect(aberration)
             effect = if (effect != null) {
                 RenderEffect.createChainEffect(aberrationEffect, effect)
             } else {
@@ -250,20 +202,16 @@ internal class HardwareBackdropBlur {
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun buildAberrationEffect(params: AberrationParams, width: Int, height: Int): RenderEffect {
+    private fun buildAberrationEffect(params: AberrationParams): RenderEffect {
         val shader = aberrationShader ?: RuntimeShader(ABERRATION_AGSL).also { aberrationShader = it }
 
-        shader.setInputShader(
+        // Raw: numbers, not colours to convert to the window's colour space
+        shader.setInputBuffer(
             "dispMap",
             BitmapShader(params.displacementMap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         )
-        // 位移贴图尺寸可能与视图不同（生成滞后一帧），按比例映射采样坐标
-        shader.setFloatUniform(
-            "dispCoordScale",
-            params.displacementMap.width.toFloat() / width,
-            params.displacementMap.height.toFloat() / height
-        )
         shader.setFloatUniform("displacementScale", params.displacementScale)
+        shader.setFloatUniform("size", params.displacementMap.width.toFloat(), params.displacementMap.height.toFloat())
         shader.setFloatUniform(
             "channelOffsets",
             params.redOffset,
@@ -275,7 +223,7 @@ internal class HardwareBackdropBlur {
     }
 
     fun release() {
-        renderNode.discardDisplayList()
+        backdrop.release()
         aberrationShader = null
     }
 }

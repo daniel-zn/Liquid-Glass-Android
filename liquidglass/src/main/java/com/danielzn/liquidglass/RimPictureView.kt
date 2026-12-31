@@ -99,6 +99,7 @@ class RimPictureView(context: Context) : View(context) {
         val b = bitmap ?: return
         val o = overlay
         if (crop && o != null) {
+            val save = canvas.save()
             for (p in o.panes) {
                 if (p.alpha <= 0.001f) continue
                 src.set((p.x - cropMargin).toInt().coerceAtLeast(0), (p.y - cropMargin).toInt().coerceAtLeast(0),
@@ -107,7 +108,9 @@ class RimPictureView(context: Context) : View(context) {
                 if (src.isEmpty) continue
                 dst.set(src.left + originX, src.top + originY, src.right + originX, src.bottom + originY)
                 canvas.drawBitmap(b, src, dst, null)
+                canvas.clipOutRect(dst)  // the margins of neighbours overlap; translucent glass twice is too much
             }
+            canvas.restoreToCount(save)
         } else canvas.drawBitmap(b, originX, originY, null)
         draws++
     }

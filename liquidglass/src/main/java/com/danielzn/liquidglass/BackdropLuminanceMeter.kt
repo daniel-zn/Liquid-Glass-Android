@@ -1,153 +1,155 @@
-/**
- * 背景亮度采样器（Regular 材质的自适应染色数据源）
- *
- * Apple 的 Regular 玻璃会持续感知背后内容的明暗，在"亮玻璃/暗玻璃"两套
- * 外观之间平滑过渡，并联动前景内容颜色。GPU 管线没有任何 CPU 侧像素，
- * 因此这里周期性地把父视图绘制到一张 24×24 的小位图上估算平均亮度：
- *
- * - 代价 ≈ 一次父视图软件绘制（每 350ms 一次，省电模式下 1000ms）
- * - CPU 管线本来就有背景位图，直接走 [measureBitmap] 零额外开销
- *
- * 输出经过 EMA 平滑；"是否亮背景"的翻转带滞回（0.60 / 0.45），
- * 避免背景亮度在阈值附近时外观来回跳变。
- *
- * 注意：透镜管线（API 33+）的染色已改为着色器内逐像素自适应，不再消费这里
- * 的全局色值；本采样器仍是 glassAppearanceListener / isOverLightBackground
- * （前景内容换色）与 CPU 管线全局染色回退的数据源。
- */
 package com.danielzn.liquidglass
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.view.View
+import android.view.ViewTreeObserver
+import kotlin.math.abs
 
+/**
+ * How bright the backdrop of a [LiquidGlassView] is, for switching the foreground (and, where the lens does
+ * not tint every pixel by itself, the tint) between a light and a dark appearance.
+ *
+ * At most once per [intervalMs] the backdrop is drawn into 24 x 24 pixels, and only after the window drew
+ * something: over a still window the meter settles and then does nothing at all.
+ */
 internal class BackdropLuminanceMeter(
     private val view: LiquidGlassView,
     private val onLuminance: (Float) -> Unit
 ) {
-    companion object {
-        private const val SAMPLE_SIZE = 24
-        private const val EMA_ALPHA = 0.35f
-        private const val OVER_LIGHT_ON = 0.60f
-        private const val OVER_LIGHT_OFF = 0.45f
-
-        /**
-         * 稀疏采样一张已有位图的平均亮度（CPU 管线复用背景位图时调用）
-         */
-        fun measureBitmap(bitmap: Bitmap): Float {
-            val w = bitmap.width
-            val h = bitmap.height
-            if (w <= 0 || h <= 0 || bitmap.isRecycled) return 0.5f
-            val grid = 8
-            val stepX = (w / grid).coerceAtLeast(1)
-            val stepY = (h / grid).coerceAtLeast(1)
-            var sum = 0f
-            var count = 0
-            var y = stepY / 2
-            while (y < h) {
-                var x = stepX / 2
-                while (x < w) {
-                    val c = bitmap.getPixel(x, y)
-                    sum += 0.2126f * Color.red(c) + 0.7152f * Color.green(c) + 0.0722f * Color.blue(c)
-                    count++
-                    x += stepX
-                }
-                y += stepY
-            }
-            return if (count > 0) (sum / count / 255f).coerceIn(0f, 1f) else 0.5f
-        }
-    }
-
     var intervalMs = 350L
 
-    /** EMA 平滑后的亮度（0 = 全黑，1 = 全白） */
-    var smoothedLuminance = 0.5f
-        private set
+    /** Whether the backdrop counts as light. */
+    val isOverLight: Boolean get() = level.isOverLight
 
-    /** 当前是否判定为亮背景（带滞回） */
-    var isOverLight = false
-        private set
-
+    private val level = LuminanceLevel()
+    private var sample = Float.NaN
     private var running = false
-    private var sampleBitmap: Bitmap? = null
-    private val location = IntArray(2)
-    private val parentLocation = IntArray(2)
+    private var scheduled = false
+    private var drawn = true  // the window drew since the last sample
+    private var bitmap: Bitmap? = null
+    private val pixels = IntArray(SIZE * SIZE)
+    private val offset = IntArray(2)
+    private val capture = BackdropCapture()
 
-    private val tick = object : Runnable {
-        override fun run() {
-            if (!running) return
-            sampleFromParent()
-            view.postDelayed(this, intervalMs)
+    private val preDraw = ViewTreeObserver.OnPreDrawListener {
+        onWindowDrawn()
+        true
+    }
+
+    private val tick = Runnable {
+        scheduled = false
+        if (!running || !view.isShown) return@Runnable  // shown again, the window draws
+        if (drawn) {
+            drawn = false
+            sample = measure()
         }
+        if (sample.isNaN()) return@Runnable
+        level.submit(sample)
+        onLuminance(level.smoothed)
+        if (!level.isSettled(sample)) schedule()
     }
 
     fun start() {
         if (running) return
         running = true
-        view.postDelayed(tick, intervalMs)
+        drawn = true
+        view.viewTreeObserver.addOnPreDrawListener(preDraw)
+        schedule()
     }
 
     fun stop() {
+        if (!running) return
         running = false
+        scheduled = false
+        view.viewTreeObserver.removeOnPreDrawListener(preDraw)
         view.removeCallbacks(tick)
-        sampleBitmap?.recycle()
-        sampleBitmap = null
+        bitmap?.recycle()
+        bitmap = null
     }
 
-    /**
-     * GPU 管线的采样路径：把父视图缩绘到 24×24 位图上估算亮度
-     */
-    private fun sampleFromParent() {
-        // 与捕获路径取同一个背景来源，否则指定 backdropSource 后染色会读错内容
-        val parent = view.backdropView ?: return
-        val w = view.width
-        val h = view.height
-        if (w <= 0 || h <= 0) return
+    /** The window of the glass or that of its backdrop draws: there may be something new behind the glass. */
+    fun onWindowDrawn() {
+        drawn = true
+        schedule()
+    }
 
-        val bmp = sampleBitmap?.takeIf { !it.isRecycled }
-            ?: Bitmap.createBitmap(SAMPLE_SIZE, SAMPLE_SIZE, Bitmap.Config.ARGB_8888).also { sampleBitmap = it }
-        bmp.eraseColor(Color.GRAY)
+    private fun schedule() {
+        if (scheduled || !running) return
+        scheduled = true
+        view.postDelayed(tick, intervalMs)
+    }
 
+    /** Mean luminance behind the glass, NaN when it cannot be drawn. */
+    private fun measure(): Float {
+        val source = view.backdropView ?: return Float.NaN
+        if (view.width <= 0 || view.height <= 0) return Float.NaN
+        val target = bitmap ?: Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888).also { bitmap = it }
+        target.eraseColor(Color.GRAY)  // where the source draws nothing
+        val canvas = Canvas(target)
+        canvas.scale(SIZE.toFloat() / view.width, SIZE.toFloat() / view.height)
+        BackdropCapture.offset(view, source, offset)
+        canvas.translate(-offset[0].toFloat(), -offset[1].toFloat())
+        view.isCapturingBackdrop = true
         try {
-            val canvas = Canvas(bmp)
-            view.getLocationOnScreen(location)
-            parent.getLocationOnScreen(parentLocation)
-            val offsetX = (location[0] - parentLocation[0]).toFloat()
-            val offsetY = (location[1] - parentLocation[1]).toFloat()
-
-            // 非等比缩放到 24×24：亮度估算不需要保持纵横比
-            canvas.scale(SAMPLE_SIZE.toFloat() / w, SAMPLE_SIZE.toFloat() / h)
-            canvas.translate(-offsetX, -offsetY)
-
-            view.isCapturingBackdrop = true
-            LiquidGlassView.isLuminanceSampling = true
-            try {
-                parent.draw(canvas)
-            } finally {
-                LiquidGlassView.isLuminanceSampling = false
-                view.isCapturingBackdrop = false
-            }
+            capture.draw(canvas, source, view, view.glassUnderlay, noGlass = true)
         } catch (_: Exception) {
-            return
+            return Float.NaN
+        } finally {
+            view.isCapturingBackdrop = false
         }
-
-        submit(measureBitmap(bmp))
+        target.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE)
+        return LuminanceLevel.mean(pixels)
     }
 
-    /**
-     * 提交一个亮度样本（CPU 管线用 [measureBitmap] 算好后从这里进）
-     */
-    fun submit(luminance: Float) {
-        smoothedLuminance += (luminance - smoothedLuminance) * EMA_ALPHA
+    private companion object {
+        const val SIZE = 24
+    }
+}
 
-        // 带滞回的亮背景判定
-        if (!isOverLight && smoothedLuminance > OVER_LIGHT_ON) {
-            isOverLight = true
-        } else if (isOverLight && smoothedLuminance < OVER_LIGHT_OFF) {
-            isOverLight = false
+/** Smooths luminance samples (0..1) and tells light from dark, with a gap between the two thresholds. */
+internal class LuminanceLevel {
+    var smoothed = 0.5f
+        private set
+    var isOverLight = false
+        private set
+
+    fun submit(sample: Float) {
+        // Lands on the sample at last, instead of approaching it for ever
+        smoothed = if (isSettled(sample)) sample else smoothed + (sample - smoothed) * SMOOTHING
+        if (smoothed > LIGHT) isOverLight = true
+        else if (smoothed < DARK) isOverLight = false
+    }
+
+    /** Whether submitting [sample] again would change nothing worth seeing. */
+    fun isSettled(sample: Float): Boolean = abs(sample - smoothed) < 1f / 512f
+
+    companion object {
+        private const val SMOOTHING = 0.35f
+        const val LIGHT = 0.60f
+        const val DARK = 0.45f
+
+        /** Mean luminance of opaque ARGB [pixels]. */
+        fun mean(pixels: IntArray): Float {
+            var r = 0L
+            var g = 0L
+            var b = 0L
+            for (p in pixels) {
+                r += p shr 16 and 255
+                g += p shr 8 and 255
+                b += p and 255
+            }
+            val full = 255f * pixels.size
+            return (0.2126f * r + 0.7152f * g + 0.0722f * b) / full
         }
 
-        onLuminance(smoothedLuminance)
+        /** The tint over a backdrop of [luminance]: white lifts a dark one, black calms a light one. */
+        fun tint(luminance: Float): Int {
+            val s = ((luminance - 0.35f) / 0.40f).coerceIn(0f, 1f)
+            val light = s * s * (3f - 2f * s)
+            val channel = ((1f - light) * 255f).toInt()
+            val alpha = ((0.14f + 0.08f * light) * 255f).toInt()
+            return alpha shl 24 or (channel shl 16) or (channel shl 8) or channel
+        }
     }
 }

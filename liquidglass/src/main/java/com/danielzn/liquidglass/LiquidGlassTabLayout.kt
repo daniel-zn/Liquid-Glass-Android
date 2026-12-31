@@ -18,9 +18,6 @@
  */
 package com.danielzn.liquidglass
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -29,20 +26,16 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.util.AttributeSet
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
-import android.view.animation.OvershootInterpolator
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 open class LiquidGlassTabLayout @JvmOverloads constructor(
     context: Context,
@@ -166,11 +159,10 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
     private val tabsRow = LinearLayout(context)
 
     /** 玻璃滴指示：真玻璃，折射标签行的内容；不接触摸，点在它上面等于点底下的标签 */
-    private val droplet = Droplet(context)
+    private val droplet = TabDroplet(context)
 
     /** 指示器位置：标签下标 + 小数（2.3 = 从第 2 个往第 3 个走了 30%），几何由它和当前布局算出 */
     private var indicatorPos = 0f
-    private var indicatorAnimator: ValueAnimator? = null
 
     private var overLightAppearance = false
 
@@ -193,19 +185,9 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
         addView(scroller, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         scroller.setOnScrollChangeListener { _, _, _, _, _ ->
             // 手动滑标签行时玻璃滴跟着它的标签走（滑出去的部分被外轮廓裁掉），动画中才钳在可见范围里
-            placeDroplet(clamp = indicatorAnimator?.isRunning == true)
+            placeDroplet(clamp = droplet.isGliding)
         }
 
-        droplet.apply {
-            enablePressEffect = false
-            // 玻璃滴内文字保持清晰：只折射不模糊；斜面窄、折射浅，否则贴边的文字会被折射出放大的副本
-            enableBackdropBlur = false
-            cornerRadius = 999f
-            bevelWidth = dpF(8)
-            refractionHeight = dpF(4)
-            dispersionStrength = 0.04f
-            visibility = View.GONE
-        }
         // 玻璃滴叠在标签行上方、折射行内容，必须后 add；背景保持默认的直接父容器（= 标签条自身）。
         // 位置用 translation 驱动，布局锚点用绝对的左上角，RTL 下换算也不变
         addView(droplet, LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT))
@@ -270,12 +252,12 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
         when {
             tabs.isEmpty() -> {
                 selected = -1
-                indicatorAnimator?.cancel()
+                droplet.stop()
                 droplet.visibility = View.GONE
             }
             index < selected -> {
                 selected--
-                indicatorPos = selected.toFloat()
+                settleIndicator()  // 滑动中的话，它的目标下标也变了
             }
             index == selected -> {
                 selected = -1
@@ -289,7 +271,7 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
         tabs.clear()
         tabsRow.removeAllViews()
         selected = -1
-        indicatorAnimator?.cancel()
+        droplet.stop()
         droplet.visibility = View.GONE
     }
 
@@ -337,9 +319,7 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
         if (animate && !first && isLaidOut) {
             animateIndicatorTo(index)
         } else {
-            indicatorAnimator?.cancel()
-            indicatorPos = index.toFloat()
-            placeDroplet(clamp = true)
+            settleIndicator()
         }
         scrollToPosition(index.toFloat(), smooth = animate)
         ArrayList(selectedListeners).forEach { it.onTabSelected(tab) }
@@ -355,9 +335,7 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
     @JvmOverloads
     fun setScrollPosition(position: Int, positionOffset: Float, updateSelectedTab: Boolean = true) {
         if (position !in tabs.indices) return
-        indicatorAnimator?.cancel()
-        droplet.scaleX = 1f
-        droplet.scaleY = 1f
+        droplet.stop()
         val offset = if (position < tabs.size - 1) positionOffset.coerceIn(0f, 1f) else 0f
         indicatorPos = position + offset
         if (updateSelectedTab) {
@@ -410,7 +388,7 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
         super.onLayout(changed, l, t, r, b)
         invalidateOutline()
         // 布局完成后标签尺寸才可用；动画中由动画自己摆
-        if (indicatorAnimator?.isRunning != true) placeDroplet(clamp = true)
+        if (!droplet.isGliding) placeDroplet(clamp = true)
     }
 
     /** [pos] 处指示器在标签行坐标里的左边和宽度；两端外推（过冲时会超出首尾标签一点） */
@@ -440,7 +418,9 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
         val (x, w) = indicatorGeometry(indicatorPos)
         resizeDroplet(w.roundToInt().coerceAtLeast(1), ref.height)
         var tx = scroller.left + tabsRow.left + x - scroller.scrollX - paddingLeft
-        if (clamp) tx = clampDropletX(tx, droplet.scaleX)
+        if (clamp && scroller.width > 0) {
+            tx = droplet.within(tx, scroller.left - paddingLeft.toFloat(), scroller.right - paddingLeft.toFloat()) ?: tx
+        }
         droplet.translationX = tx
         droplet.translationY = (scroller.top + tabsRow.top + ref.top - paddingTop).toFloat()
         // 折射内容取决于滴与标签行的相对位置，移动后必须重采
@@ -460,58 +440,25 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
         droplet.layout(paddingLeft, paddingTop, paddingLeft + w, paddingTop + h)
     }
 
-    /**
-     * 按当前横向拉伸量把玻璃滴的**可视**边缘钳在标签行的可见范围里
-     * （过冲 / 拉伸推出胶囊两头时像液体抵住壁）
-     */
-    private fun clampDropletX(x: Float, scaleX: Float): Float {
-        val w = droplet.width.toFloat()
-        if (w <= 0f || scroller.width <= 0) return x
-        val bulge = (scaleX - 1f) * w / 2f
-        val minX = (scroller.left - paddingLeft) + bulge
-        val maxX = (scroller.right - paddingLeft) - w - bulge
-        return if (minX <= maxX) x.coerceIn(minX, maxX) else x
+    /** 玻璃滴直接落在选中的标签上 */
+    private fun settleIndicator() {
+        droplet.stop()
+        indicatorPos = selected.toFloat()
+        placeDroplet(clamp = true)
     }
 
-    /** 玻璃滴滑到指定标签：过冲弹性 + 跨得越远液态拉伸越明显（与 LiquidGlassTabBar 同一手感） */
+    /** 玻璃滴滑到指定标签 */
     private fun animateIndicatorTo(index: Int) {
-        indicatorAnimator?.cancel()
         val start = indicatorPos
         val dist = index - start
         if (abs(dist) < 0.001f) {
-            indicatorPos = index.toFloat()
-            placeDroplet(clamp = true)
+            settleIndicator()
             return
         }
-        val stretch = 0.22f * min(1f, abs(dist) / 3f)
-        val overshoot = OvershootInterpolator(1.1f)
-        indicatorAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 380
-            addUpdateListener { anim ->
-                val t = anim.animatedValue as Float
-                val s = sin(PI.toFloat() * min(t * 1.15f, 1f))
-                droplet.scaleX = 1f + stretch * s
-                droplet.scaleY = 1f - stretch * 0.55f * s
-                indicatorPos = start + dist * overshoot.getInterpolation(t)
-                placeDroplet(clamp = true)
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                private var canceled = false
-                override fun onAnimationCancel(animation: Animator) {
-                    canceled = true
-                }
-
-                override fun onAnimationEnd(animation: Animator) {
-                    // cancel() 也会走到这里：中途改道时不能落位，否则滴会瞬移到新目标
-                    if (canceled) return
-                    droplet.scaleX = 1f
-                    droplet.scaleY = 1f
-                    indicatorPos = index.toFloat()
-                    placeDroplet(clamp = true)
-                }
-            })
-            start()
-        }
+        droplet.glide(dist, move = {
+            indicatorPos = start + dist * it
+            placeDroplet(clamp = true)
+        }, settled = ::settleIndicator)
     }
 
     /** 可滑动模式：把 [pos] 处的指示器滚到可见范围中间 */
@@ -525,7 +472,6 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-    private fun dpF(v: Int): Float = v * resources.displayMetrics.density
 
     /** 平分模式下把标签行量成正好一屏宽（HorizontalScrollView 默认按内容宽度量子视图） */
     private class TabScroller(context: Context) : HorizontalScrollView(context) {
@@ -554,11 +500,6 @@ open class LiquidGlassTabLayout @JvmOverloads constructor(
             )
             child.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), heightSpec)
         }
-    }
-
-    /** 玻璃滴不接触摸：落在它上面的点击 / 滑动交给底下的标签行 */
-    private class Droplet(context: Context) : LiquidGlassView(context) {
-        override fun onTouchEvent(event: MotionEvent): Boolean = false
     }
 
     companion object {
