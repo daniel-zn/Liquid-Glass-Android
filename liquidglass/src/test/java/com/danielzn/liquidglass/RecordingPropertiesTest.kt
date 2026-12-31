@@ -162,22 +162,26 @@ class RecordingPropertiesTest {
         }
     }
 
-    /** The picture that the controls on a panel share has the panel's material in it. */
+    /** The picture that the controls on a panel share has the panel's material in it, as it is and as large as it is. */
     @Test
     fun aControlShowsTheNewMaterialOfItsPanel() {
-        for (kind in 0..2) {
-            fun shot(replaced: Boolean): Picture {
+        for (kind in 0..2) for (lens in listOf(true, false)) {
+            fun shot(replaced: Boolean, grown: Boolean): Picture {
                 val s = Stage()
-                fun material(look: GlassLook) = LiquidGlassDrawable(10f, look).apply { backdropSource = s.root }
-                val panel = s.add(FrameLayout(s.activity), 30, 30, 240, 240)
-                if (replaced) panel.background = material(GlassLook(blurRadius = 2f))
-                s.add(glassOf(s, kind, s.root), 60, 60, 120, 90, panel)
-                if (replaced) repeat(3) { s.shot() }
-                panel.background = material(GlassLook(blurRadius = 30f, tint = 0x8000ff00.toInt()))
+                fun material(look: GlassLook) = LiquidGlassDrawable(10f, look).apply { backdropSource = s.root; lensEnabled = lens }
+                val panel = s.add(FrameLayout(s.activity), 30, 30, if (grown) 90 else 240, 240)
+                val look = GlassLook(blurRadius = 30f, tint = 0x8000ff00.toInt())
+                panel.background = material(if (replaced) GlassLook(blurRadius = 2f, tint = 0x40ff0000) else look)
+                s.add(glassOf(s, kind, s.root), 10, 60, 120, 90, panel)
+                if (replaced || grown) repeat(3) { s.shot() }
+                if (replaced) panel.background = material(look)
+                if (grown) panel.layoutParams = panel.layoutParams.apply { width = 240 }
                 repeat(3) { s.shot() }
                 return s.shot()
             }
-            assertEquals("kind $kind", 0, shot(false).difference(shot(true)))
+            val expected = shot(replaced = false, grown = false)
+            assertEquals("kind $kind, lens $lens, replaced", 0, expected.difference(shot(replaced = true, grown = false)))
+            assertEquals("kind $kind, lens $lens, grown", 0, expected.difference(shot(replaced = false, grown = true)))
         }
     }
 
