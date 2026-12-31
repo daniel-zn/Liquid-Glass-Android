@@ -323,4 +323,4 @@ Wrong enum constants are the usual cause of a failed build. These are the only v
 - Repository: https://github.com/daniel-zn/Liquid-Glass-Android
 - README (full API table, FAQ): https://github.com/daniel-zn/Liquid-Glass-Android/blob/main/README.md
 - Lens pipeline internals: https://github.com/daniel-zn/Liquid-Glass-Android/blob/main/docs/LIQUID_GLASS_V2.md
-- License: MIT
+- License: MIT; the convex lens profile over live video (`RimShader`) is adapted from Apache-2.0 code

@@ -97,6 +97,32 @@ prove_that("blurScale, recordScale: the blur is at least half the limit wide whe
            And(scale >= RealVal(1) / 16, Implies(scale < 1, sigma * scale >= limit / 2),
                Or(scale == RealVal(1) / 16, sigma * scale < limit)), sigma >= 0, limit > 0)
 
+# ---- glass over a live video (RimShader). Light (0..1) of one channel -------------------------------------------------
+
+behind, lip, soft, veil, frost, copy, spec, inner, inner_a = Reals("behind lip soft veil frost copy spec inner inner_a")
+light = RealVal("0.96")
+cut = lambda x: If(x < 0, 0, If(x > 1, 1, x))
+clear, clear_a = soft * frost + light * veil * (1 - frost), frost + veil * (1 - frost)
+whole = [0 <= behind, behind <= 1, 0 <= soft, soft <= 1, 0 <= frost, frost <= 1, 0 <= veil, veil <= RealVal("0.5"), spec >= 0]
+prove_that("the clear inside is premultiplied: no brighter than its opacity", And(0 <= clear, clear <= clear_a, clear_a <= 1), *whole)
+over_lip = (lip * (1 - veil) + light * veil) * copy
+prove_that("and the lip too, whatever its picture (lip is at most 1) and rim light",
+           cut(over_lip + inner * (1 - copy) + spec) <= cut(copy + inner_a * (1 - copy) + spec),
+           lip <= 1, 0 <= copy, copy <= 1, 0 <= veil, veil <= RealVal("0.5"), spec >= 0, inner <= inner_a, 0 <= inner_a, inner_a <= 1)
+prove_that("the clear inside is never darker than what is behind it, up to 96 % white",
+           clear + behind * (1 - clear_a) >= If(behind < light, behind, light), soft >= behind, *whole)
+refuted("... beyond that it is", clear + behind * (1 - clear_a) >= behind, soft >= behind, *whole)
+over = cut(over_lip + clear * (1 - copy) + spec) + behind * (1 - cut(copy + clear_a * (1 - copy) + spec))
+prove_that("nor is the lip, with any rim light (was: the light was taken off again after it had been cut at white)",
+           over >= If(behind < light, behind, light), lip >= behind, lip <= 1, soft >= behind, 0 <= copy, copy <= 1, *whole)
+# The round lip: t of the bevel deep it looks refraction * (1 - root) further in, where root^2 = 1 - (1 - t)^2
+t1, t2, root1, root2 = Reals("t1 t2 root1 root2")
+circle = lambda t, root: And(0 <= t, t <= 1, root >= 0, root * root == 1 - (1 - t) * (1 - t))
+prove_that("the round lip bends less the deeper it is, and not at all at its end",
+           And(root1 <= root2, Implies(t2 == 1, root2 == 1)), circle(t1, root1), circle(t2, root2), t1 <= t2)
+refuted("it never mirrors the picture (a round edge always does, in a thin line; the look wants it)",
+        40 * t1 - 24 * root1 <= 40 * t2 - 24 * root2, circle(t1, root1), circle(t2, root2), t1 < t2)
+
 # ---- clocks and versions -------------------------------------------------------------------------------------------
 
 p, q, d, m = Ints("p q d m")

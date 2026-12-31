@@ -23,8 +23,11 @@ internal object GlassGeometry {
         val hh = max(h / 2f, 1f)
         val r = cornerRadius.coerceIn(0f, min(hw, hh))
         val shortSide = max(min(w, h), 1f)
-        // A convex bezel needs room, but not half the control: top and bottom rims stay apart.
-        val bevel = bevel(look.bevel, shortSide, if (look.convex) 0.34f else 0.3f)
+        // A convex lip reaches far in on long shapes (pills, shelves, panels: tvOS's wide bending band) but
+        // stops a third of the way on round and square controls, so the middle stays calm behind the icon.
+        // Never half the control: top and bottom rims stay apart.
+        val elongated = max(w, h) > 2f * min(w, h)
+        val bevel = bevel(look.bevel, shortSide, if (!look.convex) 0.3f else if (elongated) 0.46f else 0.34f)
         val refract = max(0f, min(look.refraction, refractCap(shortSide, density)))
         return GlassLensRenderer.LensParams(
             blurRadius = (max(look.blurRadius, 0f) * 2f).toInt() / 2f,
@@ -52,7 +55,8 @@ internal object GlassGeometry {
             backdropScale = look.backdropScale.coerceIn(0.1f, 1f),
             clearInterior = look.clearInterior,
             clearVeil = look.clearVeil.coerceIn(0f, 0.5f),
-            convex = look.convex
+            convex = look.convex,
+            frost = look.frost.coerceIn(0f, 1f)
         )
     }
 
@@ -126,18 +130,18 @@ internal object GlassGeometry {
 
     /**
      * How far a convex lip samples along its outward normal, in px. [t] is 0 at the outer edge and
-     * 1 at the inner end of [bevel]; [thick] is the lip's thickness. The slope rises with the fifth
-     * power of the distance from the inner end and is capped at 1.15, then Snell's law at index 1.5,
-     * so the bend is a bezel: strong at the outer edge, gone well before the clear inside. A cap of
+     * 1 at the inner end of [bevel]; [thick] is the lip's thickness. The slope rises with the cube
+     * of the distance from the inner end and is capped at 1.15, then Snell's law at index 1.5,
+     * so the bend is a bezel: strong at the outer edge, reaching well in, gone at the inner end. A cap of
      * 4 across the whole bevel translated a strip of the picture (a second copy of whatever sat
-     * there). A cap of 64 put the whole curve into the outer pixel. The same formula is in the three
-     * lens shaders (GlassLensRenderer, LiveRim, GlassRimOverlay); keep them identical.
+     * there). A cap of 64 put the whole curve into the outer pixel. The same formula is in the shader of
+     * [GlassLensRenderer]; keep them identical. Over a live video the lip has another profile ([RimShader]).
      */
     fun snellShift(t: Float, thick: Float, bevel: Float): Float {
         if (thick <= 0f || bevel <= 0f) return 0f
         val u = 1f - t.coerceIn(0f, 1f)
         val u2 = u * u
-        val slope = min(u2 * u2 * u * 2f * (thick / max(bevel, 1f)), 1.15f)
+        val slope = min(u2 * u * 2f * (thick / max(bevel, 1f)), 1.15f)
         val th1 = atan(slope)
         val th2 = asin((sin(th1) / 1.5f).coerceIn(-1f, 1f))
         return thick * tan(th1 - th2)
@@ -150,7 +154,7 @@ internal object GlassGeometry {
      */
     fun convexLip(thick: Float, bevel: Float): Float {
         if (thick <= 0f || bevel <= 0f) return 0f
-        return bevel * (1f - (0.15f * max(bevel, 1f) / (thick * thick)).pow(0.2f)).coerceAtLeast(0f)
+        return bevel * (1f - (0.15f * max(bevel, 1f) / (thick * thick)).pow(1f / 3f)).coerceAtLeast(0f)
     }
 
     /** How far past its shape a lens samples (px): 0 unless it samples outward. */

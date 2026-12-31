@@ -2,6 +2,9 @@
 > when nothing moves (TV launchers, kiosks, glass over video): see
 > [Lean glass for TV and video](#lean-glass-for-tv-and-video). Upstream:
 > [QWEA0/Liquid-Glass-Android](https://github.com/QWEA0/Liquid-Glass-Android) (MIT).
+> The convex lens profile over live video is adapted from
+> [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache-2.0): see
+> `liquidglass/src/main/THIRD_PARTY_NOTICES.txt` and `LICENSE-APACHE-2.0.txt`.
 
 ![frontPhoto](assets/banner.png)
 <div align="center">
@@ -169,6 +172,9 @@ The CPU pipeline was rewritten, and its internals are no longer public:
   `STALL_MS` of `DecodedVideoBackdrop`.
 - **Looks different:** below API 33 `CLEAR` glass dims its backdrop by 16 %, as it does above, and the blur of
   API 31–32 shows the material's tint.
+- **Glass over live video** (`LiveRim`, `GlassRimOverlay`) looks different too: one round, brighter lip that reaches
+  further in, a clear inside that is lifted instead of greyed, and `GlassLook.frost` for frosted glass. The lip of
+  `GlassLook.convex` reaches further in everywhere.
 - **Draws less:** glass follows views that move or change behind it by itself, and a window at rest draws no frames.
 
 ### 🚀 Quick Start
@@ -532,6 +538,8 @@ git clone https://github.com/yourusername/liquidglass-android.git
 ### 📄 License
 
 Released under the [MIT License](LICENSE) — free for commercial use, no attribution required beyond keeping the copyright notice.
+One part, the convex lens profile over live video, is adapted from Apache-2.0 code: keep its
+[notice](liquidglass/src/main/THIRD_PARTY_NOTICES.txt) and [licence](liquidglass/src/main/LICENSE-APACHE-2.0.txt) too.
 
 ### 🙏 Credits
 
@@ -664,6 +672,8 @@ CPU 管线已重写，其内部实现不再公开：
 - **直接删掉即可，没有替代：** `EdgeHighlightEffect.cleanup()`、`LiquidGlassView.chromaticAberrationMode`、
   `LiquidGlassView.aberrationUseBilinearInterpolation`、`DecodedVideoBackdrop` 的 `STALL_MS`。
 - **外观变化：** API 33 以下 `CLEAR` 玻璃会把背景压暗 16 %（与 33+ 一致）；API 31–32 的模糊路径会显示材质着色。
+- **实时视频之上的玻璃**（`LiveRim`、`GlassRimOverlay`）外观也不同：圆润、更亮、向内延伸更远的边缘；透明内部改为提亮而非蒙灰；
+  新增 `GlassLook.frost` 磨砂效果。`GlassLook.convex` 的边缘在各处都向内延伸得更远。
 - **绘制更少：** 玻璃会自动跟随背后移动或变化的视图；窗口静止时不绘制任何帧。
 
 ### 🚀 快速开始
@@ -1009,6 +1019,7 @@ git clone https://github.com/yourusername/liquidglass-android.git
 ### 📄 许可证
 
 本项目基于 [MIT 许可证](LICENSE) 发布——可商用，除保留版权声明外无其他要求。
+其中一部分（实时视频之上的凸透镜轮廓）改编自 Apache-2.0 代码：请同时保留其[声明](liquidglass/src/main/THIRD_PARTY_NOTICES.txt)与[许可证](liquidglass/src/main/LICENSE-APACHE-2.0.txt)。
 
 ### 🙏 致谢
 
