@@ -71,8 +71,8 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888),
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     )
-    @Volatile private var front = -1
-    private var version = 0
+    private val swap = DoubleBuffer()
+    @Volatile private var version = 0
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val dst = Rect()
     private val loc = IntArray(2)
@@ -88,23 +88,66 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
     override val underlayVersion: Int get() = version
 
     override fun drawUnderlay(canvas: Canvas) {
-        val i = front
+        val i = swap.front
         if (i < 0) return
         videoView.getLocationOnScreen(loc)
         dst.set(loc[0], loc[1], loc[0] + videoView.width, loc[1] + videoView.height)
         canvas.drawBitmap(buffers[i], null, dst, paint)
     }
 
-    override fun attach(glass: View) { if (!panes.contains(glass)) panes.add(glass) }
-    override fun detach(glass: View) { panes.remove(glass) }
+    override fun attach(glass: View) {
+        if (!panes.contains(glass)) panes.add(glass)
+        glassShown = true
+    }
+
+    override fun detach(glass: View) {
+        panes.remove(glass)
+        glassShown = anyShown()
+    }
+
+    override fun onGlassDrawn() { glassShown = true }
+
+    /** Whether to read pictures back for [attach]ed glass: some of it was shown at the last picture, or drew since. */
+    @Volatile private var glassShown = false
+
+    private fun anyShown(): Boolean {
+        for (i in panes.indices) if (panes[i].isShown) return true
+        return false
+    }
 
     // ---- playback ----------------------------------------------------------------------------
 
-    private var glThread: HandlerThread? = null
-    private var gl: Handler? = null
-    private var decodeThread: Thread? = null
-    @Volatile private var playing = false
-    @Volatile private var file: File? = null
+    /**
+     * One opened clip and its threads. A closed one ends by itself, off the main thread; the next one's GL
+     * thread waits for that first (see [Session.setUp]).
+     */
+    private inner class Session(val file: File, private var before: Session?) {
+        @Volatile var open = true
+        val thread = HandlerThread("glass-video-gl").apply { start() }
+        val gl = Handler(thread.looper)
+        private var decoder: Thread? = null
+
+        fun setUp() {
+            // The old decoder has to be gone before a new one starts (a new one right behind it gave no
+            // pictures at times, until restarted), and so has the old GL context (it holds the overlays'
+            // surfaces). It takes at most the 3 s below; a clip closed meanwhile has nothing to set up.
+            before?.thread?.join()
+            before = null
+            if (!open) return
+            setUpGl(gl)
+            decoder = Thread({ decodeLoop(this, decoderSurface!!) }, "glass-video-decode").also { it.start() }
+        }
+
+        fun end() {
+            decoder?.join(3000)
+            tearDownGl()
+        }
+    }
+
+    private var session: Session? = null
+    /** The closed session last, until the next one has waited for it. */
+    private var ending: Session? = null
+    private val gl: Handler? get() = session?.gl
 
     /** Clock: the proxy's position = basePos + (now - baseWall), in ms, looping over [durationMs]. */
     @Volatile private var basePosMs = 0L
@@ -116,66 +159,40 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
     fun open(proxy: File, positionMs: Long) {
         close()
         Log.i(TAG, "open ${proxy.name} at $positionMs ms")
-        file = proxy
+        durationMs = 0
         basePosMs = positionMs
         baseWallMs = SystemClock.uptimeMillis()
         seekToMs = positionMs
-        playing = true
-        val t = HandlerThread("glass-video-gl").also { it.start() }
-        glThread = t
-        val h = Handler(t.looper)
-        gl = h
-        h.post { setUpGl() }
+        val s = Session(proxy, ending)
+        ending = null
+        session = s
+        s.gl.post { s.setUp() }
     }
 
     /** The main player is at [positionMs] now: re-seek if the proxy drifted more than 200 ms. */
     fun sync(positionMs: Long) {
-        if (!playing) return
+        if (session == null) return
         val now = SystemClock.uptimeMillis()
-        val mine = position(now)
-        val d = durationMs
-        var diff = Math.abs(mine - positionMs)
-        if (d > 0) diff = Math.min(diff, d - diff)
-        if (diff > 200) {
+        if (LoopClock.drifted(position(now), positionMs, durationMs)) {
             basePosMs = positionMs
             baseWallMs = now
-            seekToMs = positionMs
+            seekToMs = LoopClock.wrap(positionMs, durationMs)
         }
     }
 
-    /** How late (ms, negative = early) a frame at [pts] is at clock [now], across the loop point. */
-    private fun lateness(now: Long, pts: Long): Long {
-        var late = now - pts
-        val d = durationMs
-        if (d > 0) {
-            if (late > d / 2) late -= d
-            if (late < -d / 2) late += d
-        }
-        return late
-    }
+    private fun position(now: Long): Long = LoopClock.wrap(basePosMs + (now - baseWallMs), durationMs)
 
-    private fun position(now: Long): Long {
-        val p = basePosMs + (now - baseWallMs)
-        val d = durationMs
-        return if (d > 0) p % d else p
-    }
-
-    /** Stops decoding and frees the decoder and GL (the last picture stays drawable). */
+    /**
+     * Stops decoding (the last picture stays drawable). Returns at once: the decoder and the GL objects
+     * are freed on their own threads.
+     */
     fun close() {
-        playing = false
-        // The old decoder has to be gone before a new one starts (a new one right behind it gave no
-        // pictures at times, until restarted).
-        decodeThread?.join(3000)
-        decodeThread = null
-        val h = gl
-        val t = glThread
-        if (h != null && t != null) {
-            h.post { tearDownGl() }
-            t.quitSafely()
-            t.join(1000)
-        }
-        gl = null
-        glThread = null
+        val s = session ?: return
+        session = null
+        s.open = false
+        s.gl.post { s.end() }
+        s.thread.quitSafely()
+        ending = s
     }
 
     // ---- GL thread -----------------------------------------------------------------------------
@@ -187,6 +204,10 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
     private var fbo = 0
     private var fboTex = 0
     private var program = 0
+    private var uOes = 0
+    private var uTex = 0
+    private var aPos = 0
+    private var aUv = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var eglConfig: EGLConfig? = null
     private var rim: Any? = null   // GlassRimRenderer (API 33+)
@@ -222,7 +243,6 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
         return any
     }
 
-    /** Its state in one line (diagnostics). */
     /**
      * The decoder gave no picture for [STALL_MS] (seen on a TV: started, fed, silent): it is released and a
      * new one started at the clock. False: it is left alone (measuring the stall).
@@ -231,7 +251,8 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
     /** Decoders restarted after a stall (diagnostics; a check fails on stalls without restarts). */
     @Volatile var stalls = 0; private set
 
-    fun describe(): String = "playing=$playing file=${file?.name} gl=${glThread != null} picture=$haveTexture stalls=$stalls " +
+    /** Its state in one line (diagnostics). */
+    fun describe(): String = "playing=${session != null} file=${session?.file?.name} picture=$haveTexture stalls=$stalls " +
         "readbacks=$frames sinkFrames=$sinkFrames overlays=${overlays.size} sinks=${sinks.size} duration=${durationMs}ms"
 
     /** Receives each picture as a GPU-backed bitmap (main thread), e.g. [LiveRim.setFrame]. */
@@ -281,21 +302,7 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
         val t0 = SystemClock.elapsedRealtimeNanos()
         EGL14.eglMakeCurrent(eglDisplay, readerEgl, readerEgl, eglContext)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        GLES20.glViewport(0, 0, width, height)
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uOes"), 0)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uTex"), 1, false, texMatrix, 0)
-        val aPos = GLES20.glGetAttribLocation(program, "aPos")
-        val aUv = GLES20.glGetAttribLocation(program, "aUv")
-        flippedQuad.position(0)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, flippedQuad)
-        GLES20.glEnableVertexAttribArray(aPos)
-        flippedQuad.position(2)
-        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 16, flippedQuad)
-        GLES20.glEnableVertexAttribArray(aUv)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        drawPicture(flippedQuad)
         EGL14.eglSwapBuffers(eglDisplay, readerEgl)
         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
         val ms = (SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
@@ -303,13 +310,31 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
         meanSinkMs += (ms - meanSinkMs) / sinkFrames
     }
 
+    /** Draws the decoder's picture over the whole target that is bound now. */
+    private fun drawPicture(corners: FloatBuffer) {
+        GLES20.glViewport(0, 0, width, height)
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
+        GLES20.glUniform1i(uOes, 0)
+        GLES20.glUniformMatrix4fv(uTex, 1, false, texMatrix, 0)
+        corners.position(0)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, corners)
+        GLES20.glEnableVertexAttribArray(aPos)
+        corners.position(2)
+        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 16, corners)
+        GLES20.glEnableVertexAttribArray(aUv)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
     /** Anything that wants pictures now: an overlay with a shown pane, or shown attached glass. */
     private fun wanted(): Boolean {
         if (sinks.isNotEmpty()) return true
         // An overlay waiting for its first picture (it takes over only once it has one), or with glass.
         for (o in overlays) if (o.panes.isNotEmpty() || (!o.firstFrameSeen && o.surface != null)) return true
-        return panes.isNotEmpty()
+        return glassShown
     }
+
     private var decoderSurface: Surface? = null
     private val texMatrix = FloatArray(16)
     private val pixels: ByteBuffer = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
@@ -319,7 +344,7 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
         put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f)); position(0)
     }
 
-    private fun setUpGl() {
+    private fun setUpGl(gl: Handler) {
         eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val v = IntArray(2)
         EGL14.eglInitialize(eglDisplay, v, 0, v, 1)
@@ -349,15 +374,16 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
         GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, fboTex, 0)
         program = buildProgram()
+        uOes = GLES20.glGetUniformLocation(program, "uOes")
+        uTex = GLES20.glGetUniformLocation(program, "uTex")
+        aPos = GLES20.glGetAttribLocation(program, "aPos")
+        aUv = GLES20.glGetAttribLocation(program, "aUv")
 
         val st = SurfaceTexture(oesTex)
         st.setOnFrameAvailableListener({ onFrame(it) }, gl)
         surfaceTexture = st
-        val s = Surface(st)
-        decoderSurface = s
+        decoderSurface = Surface(st)
         Log.i(TAG, "GL ready (egl ${EGL14.eglGetError()}), texture $oesTex, fbo status ${GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)}")
-        val f2 = file ?: return
-        decodeThread = Thread({ decodeLoop(f2, s) }, "glass-video-decode").also { it.start() }
     }
 
     private fun buildProgram(): Int {
@@ -395,28 +421,15 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
             renderOverlays(true)
             EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
         }
-        // Pictures for glass drawn by the UI (attached panes): only if there is such glass.
-        if (panes.isEmpty()) return
+        // Pictures for glass drawn by the UI: only if there is such glass, and the main thread took the last one.
+        if (!glassShown) return
+        val back = swap.begin()
+        if (back < 0) return
         val t0 = SystemClock.elapsedRealtimeNanos()
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
-        GLES20.glViewport(0, 0, width, height)
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uOes"), 0)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uTex"), 1, false, texMatrix, 0)
-        val aPos = GLES20.glGetAttribLocation(program, "aPos")
-        val aUv = GLES20.glGetAttribLocation(program, "aUv")
-        quad.position(0)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
-        GLES20.glEnableVertexAttribArray(aPos)
-        quad.position(2)
-        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 16, quad)
-        GLES20.glEnableVertexAttribArray(aUv)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        drawPicture(quad)
         pixels.position(0)
         GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
-        val back = if (front == 0) 1 else 0
         pixels.position(0)
         buffers[back].copyPixelsFromBuffer(pixels)
         val ms = (SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
@@ -426,8 +439,9 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
         meanReadbackMs = (totalReadbackMs / frames).toFloat()
         if (ms > worstReadbackMs) worstReadbackMs = ms
         main.post {
-            front = back
+            swap.publish()
             version++
+            glassShown = anyShown()
             for (i in panes.indices) if (panes[i].isShown) panes[i].invalidate()
         }
     }
@@ -456,7 +470,8 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
 
     // ---- decode thread ---------------------------------------------------------------------------
 
-    private fun decodeLoop(f: File, surface: Surface) {
+    private fun decodeLoop(session: Session, surface: Surface) {
+        val f = session.file
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -469,6 +484,7 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
             }
             val fmt = format ?: return
             ex.selectTrack(track)
+            if (!session.open) return
             if (fmt.containsKey(MediaFormat.KEY_DURATION)) durationMs = fmt.getLong(MediaFormat.KEY_DURATION) / 1000
             val mime = fmt.getString(MediaFormat.KEY_MIME)!!
             codec = createDecoder(mime)
@@ -485,7 +501,7 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
             var lastCatchUpMs = 0L
             var lastOutMs = SystemClock.uptimeMillis()
             var warned = false
-            while (playing) {
+            while (session.open) {
                 val nowMs = SystemClock.uptimeMillis()
                 if (nowMs - lastOutMs > STALL_MS && !warned) {
                     stalls++
@@ -500,7 +516,7 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
                         // Every overlay waiting on a picture (another window's glass that opened meanwhile)
                         // takes the next one as a first picture again, and draws as soon as it arrives.
                         lastTakenMs = 0L
-                        gl?.post(redrawOverlays)
+                        session.gl.post(redrawOverlays)
                     } else {
                         Log.w(TAG, "decoder stall: no picture for ${nowMs - lastOutMs} ms (left alone)")
                         warned = true
@@ -535,21 +551,20 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
                     val pts = info.presentationTimeUs / 1000
                     if (outputs++ == 0) Log.i(TAG, "first decoded frame at $pts ms (clock ${position(SystemClock.uptimeMillis())} ms)")
                     // Show it when the clock reaches it; frames already more than 100 ms late are dropped.
-                    while (playing && seekToMs < 0) {
+                    while (session.open && seekToMs < 0) {
                         val now = position(SystemClock.uptimeMillis())
                         val ahead = pts - now
                         if (ahead <= 0 || ahead > (durationMs / 2).coerceAtLeast(1000)) break
                         Thread.sleep(Math.min(ahead, 20))
                     }
                     val wall = SystemClock.uptimeMillis()
-                    val late = lateness(position(wall), pts)
+                    val late = LoopClock.offset(position(wall), pts, durationMs)
                     // Behind by more than 300 ms (a slow start, a busy device): jump ahead to the clock instead
                     // of decoding through the backlog, at most once a second. A picture at least every 250 ms,
                     // even a late one, so the glass never stalls on an old frame.
                     if (late > 300 && wall - lastCatchUpMs > 1000) {
                         lastCatchUpMs = wall
-                        val d = durationMs
-                        seekToMs = if (d > 0) (position(wall) + 300) % d else position(wall) + 300
+                        seekToMs = LoopClock.wrap(position(wall) + 300, durationMs)
                     }
                     val show = late in -50..100 || (late > 100 && wall - lastShownMs > 250)
                     if (show) lastShownMs = wall

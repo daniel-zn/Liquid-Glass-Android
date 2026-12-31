@@ -37,23 +37,61 @@
 package com.danielzn.liquidglass
 
 import android.graphics.Canvas
+import android.os.Build
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import androidx.annotation.RequiresApi
 
 internal class BackdropCapture {
 
-    private companion object {
+    companion object {
         /** 进行中的采样层数（只在主线程改）。> 0 说明当前绘制发生在某块玻璃的采样里 */
-        var depth = 0
+        private var depth = 0
+
+        /** Whether what is being drawn now is some glass's backdrop. */
+        val isRecording: Boolean get() = depth > 0
+
+        /** Whether what is being drawn now is the backdrop of glass that is itself part of a backdrop. */
+        val isNested: Boolean get() = depth > 1
+
+        private val sourceLocation = IntArray(2)
+
+        /**
+         * Where [glass] lies over [source], in pixels, into [out]. The glass's own scale (a press, a focus
+         * animation) is left out: it grows the drawn backdrop about the pivot along with the glass, and the
+         * recording stays the same all the way through the animation.
+         */
+        fun offset(glass: View, source: View, out: IntArray) {
+            glass.getLocationOnScreen(out)
+            source.getLocationOnScreen(sourceLocation)
+            out[0] = GlassGeometry.unscaledOrigin(out[0], glass.scaleX, glass.pivotX) - sourceLocation[0]
+            out[1] = GlassGeometry.unscaledOrigin(out[1], glass.scaleY, glass.pivotY) - sourceLocation[1]
+        }
+
+        /**
+         * Views hidden by the recordings in progress, innermost last. One stack for all of them: a recording
+         * restores what lies above the size it found, so one started inside another (a glass drawn by this
+         * recording samples too, possibly through the same BackdropCapture) cannot undo its caller's.
+         */
+        private val hidden = ArrayList<View>()
+
+        /** Only what is VISIBLE is hidden, so VISIBLE is always the state to restore. */
+        private fun hide(view: View) {
+            if (view.visibility != View.VISIBLE || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+            // setTransitionVisibility 只改可见性标志、不触发 invalidate
+            view.setTransitionVisibility(View.INVISIBLE)
+            hidden.add(view)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.Q)
+        private fun restore(size: Int) {
+            while (hidden.size > size) hidden.removeAt(hidden.size - 1).setTransitionVisibility(View.VISIBLE)
+        }
     }
 
     // 复用，避免每帧分配
-    private val hostLocation = IntArray(2)
-    private val childLocation = IntArray(2)
-    private val nestedHidden = ArrayList<View>()
-    private val surfacesHidden = ArrayList<View>()
-    private val sourceLocation = IntArray(2)
+    private val location = IntArray(2)
 
     /**
      * 把 [source] 的内容画进 [canvas]，跳过 [glass]
@@ -64,19 +102,36 @@ internal class BackdropCapture {
      * position listener a wrong frame (the real surface could jump).
      *
      * @param canvas 画布原点需已对齐 [source] 左上角
+     * @param noGlass leave out other glass too, not only what is behind it seen through it
      */
-    fun draw(canvas: Canvas, source: View, glass: View, underlay: BackdropUnderlay? = null) {
+    fun draw(canvas: Canvas, source: View, glass: View, underlay: BackdropUnderlay? = null, noGlass: Boolean = false) {
+        if (noGlass) depth++
+        try {
+            record(canvas, source, glass, underlay)
+        } finally {
+            if (noGlass) depth--
+        }
+    }
+
+    private fun record(canvas: Canvas, source: View, glass: View, underlay: BackdropUnderlay?) {
         if (underlay != null) {
-            source.getLocationOnScreen(sourceLocation)
+            source.getLocationOnScreen(location)
             val save = canvas.save()
-            canvas.translate(-sourceLocation[0].toFloat(), -sourceLocation[1].toFloat())
+            canvas.translate(-location[0].toFloat(), -location[1].toFloat())
             try {
                 underlay.drawUnderlay(canvas)
+            } catch (e: IllegalArgumentException) {
+                if (canvas.isHardwareAccelerated) throw e  // else a picture that only the GPU can read
             } finally {
                 canvas.restoreToCount(save)
             }
         }
-        drawLevel(canvas, source, glass)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            drawLevel(canvas, source, glass)
+        } else {
+            // Nothing can be hidden here without a layout pass; the glass skips itself on a software canvas
+            drawContent(canvas, source, glass, inFrontToo = false)
+        }
     }
 
     private fun drawLevel(canvas: Canvas, host: View, glass: View) {
@@ -88,10 +143,12 @@ internal class BackdropCapture {
         if (branch == null || branch === glass) return
 
         // 分支刚才被跳过了，这里单独补画（坐标取屏幕差，自带滚动/平移）
-        host.getLocationOnScreen(hostLocation)
-        branch.getLocationOnScreen(childLocation)
-        val dx = (childLocation[0] - hostLocation[0]).toFloat()
-        val dy = (childLocation[1] - hostLocation[1]).toFloat()
+        host.getLocationOnScreen(location)
+        var dx = -location[0].toFloat()
+        var dy = -location[1].toFloat()
+        branch.getLocationOnScreen(location)
+        dx += location[0]
+        dy += location[1]
         val clip = (host as? ViewGroup)?.clipChildren != false
 
         val save = canvas.save()
@@ -102,79 +159,45 @@ internal class BackdropCapture {
         canvas.restoreToCount(save)
     }
 
-    /** 画 [host] 自身，期间把 [hidden] 置为 INVISIBLE 让 dispatchDraw 跳过它 */
-    private val frontHidden = ArrayList<View>()
-
     /**
-     * Draws [host] without [hidden]; with [inFrontToo], also without the children drawn after it (they
+     * Draws [host] without [except]; with [inFrontToo], also without the children drawn after it (they
      * are in front of the glass, not behind it). That keeps a glass's backdrop to what is really behind
      * it, and makes cycles impossible: glass only ever records glass behind it, never the other way
      * round (two glass views in one window that recorded each other's nodes overflowed the
      * RenderThread's stack in prepareTree).
+     *
+     * SurfaceViews are left out (see [draw]), and inside another glass's recording so is all other glass
+     * among [host]'s direct children; 不往容器里钻，原因见类注释。
      */
-    private fun drawContent(canvas: Canvas, host: View, hidden: View, inFrontToo: Boolean = false) {
+    private fun drawContent(canvas: Canvas, host: View, except: View, inFrontToo: Boolean) {
+        val restoreTo = hidden.size
         val save = canvas.save()
         // 公开的 View.draw(Canvas) 不带滚动偏移（框架是在 updateDisplayListIfDirty
         // 里补的），这里补上，否则滚动容器作为背景来源时内容会整体错位
         canvas.translate(-host.scrollX.toFloat(), -host.scrollY.toFloat())
-        // setTransitionVisibility 只改可见性标志、不触发 invalidate
-        hidden.setTransitionVisibility(View.INVISIBLE)
-        if (inFrontToo && host is ViewGroup) {
-            var after = false
+        hide(except)
+        if (host is ViewGroup) {
+            var front = false
             for (i in 0 until host.childCount) {
-                val c = host.getChildAt(i)
-                if (c === hidden) { after = true; continue }
-                if (after && c.visibility == View.VISIBLE) {
-                    c.setTransitionVisibility(View.INVISIBLE)
-                    frontHidden.add(c)
+                val child = host.getChildAt(i)
+                if (child === except) {
+                    front = inFrontToo
+                } else if (front || child is SurfaceView || (depth > 0 && isGlass(child))) {
+                    hide(child)
                 }
             }
         }
-        val nested = depth > 0
-        if (nested) hideOtherGlass(host, hidden)
-        hideSurfaces(host)
         depth++
         try {
             host.draw(canvas)
         } finally {
             depth--
-            if (nested) {
-                for (v in nestedHidden) v.setTransitionVisibility(View.VISIBLE)
-                nestedHidden.clear()
-            }
-            for (v in surfacesHidden) v.setTransitionVisibility(View.VISIBLE)
-            surfacesHidden.clear()
-            for (v in frontHidden) v.setTransitionVisibility(View.VISIBLE)
-            frontHidden.clear()
-            hidden.setTransitionVisibility(View.VISIBLE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) restore(restoreTo)
             canvas.restoreToCount(save)
         }
     }
 
-    /** 把 [host] 的直接子级里（除 [except] 外）的玻璃临时藏起来；不往容器里钻，原因见类注释 */
-    private fun hideOtherGlass(host: View, except: View) {
-        if (host !is ViewGroup) return
-        for (i in 0 until host.childCount) {
-            val child = host.getChildAt(i)
-            if (child === except || !(child is GlassSurface || child.background is GlassSurface)) continue
-            if (child.visibility == View.VISIBLE) {
-                child.setTransitionVisibility(View.INVISIBLE)
-                nestedHidden.add(child)
-            }
-        }
-    }
-
-    /** Hides [host]'s direct SurfaceView children for this recording (see [draw]). */
-    private fun hideSurfaces(host: View) {
-        if (host !is ViewGroup) return
-        for (i in 0 until host.childCount) {
-            val child = host.getChildAt(i)
-            if (child is SurfaceView && child.visibility == View.VISIBLE) {
-                child.setTransitionVisibility(View.INVISIBLE)
-                surfacesHidden.add(child)
-            }
-        }
-    }
+    private fun isGlass(view: View) = view is GlassSurface || view.background is GlassSurface
 
     /**
      * [host] 的直接子级里通往 [descendant] 的那一个；

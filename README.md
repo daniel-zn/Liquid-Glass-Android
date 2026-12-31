@@ -253,7 +253,6 @@ glass.setSecondaryShape(bubbleRect, cornerRadiusPx = 44f, smoothing = 40f)
 glass.blurAmount = 0.0625f
 glass.saturation = 140f
 glass.aberrationIntensity = 2f
-glass.blurMethod = BlurMethod.SMART         // see the enum table below for valid names
 ```
 
 ### 🎛️ Customization Options
@@ -287,7 +286,6 @@ pipeline; below API 33 they are accepted and silently ignored — no exception i
 | `elasticity` | Float | `0.15f` | — | Touch spring response |
 | `enablePressEffect` | Boolean | `true` | — | Press feedback: scale to `pressScale`, elastic stretch while dragging, lens press deformation (API 33+) |
 | `pressScale` | Float | `0.95f` | 0.5–1.5 | Scale while pressed. Below 1 shrinks, above 1 grows like iOS 26 interactive glass. Uses the View transform, so it may overflow the layout bounds; set `clipChildren="false"` on the parent if the glass touches the parent's edge |
-| `blurMethod` | `BlurMethod` | `SMART` | — | See enum table below |
 | `enableBackdropBlur` | Boolean | `true` | — | |
 | `enableChromaticAberration` | Boolean | `true` | — | Classic pipeline |
 | `enableChromaticDispersion` | Boolean | `false` | — | Physical dispersion (classic pipeline) |
@@ -296,8 +294,8 @@ pipeline; below API 33 they are accepted and silently ignored — no exception i
 | `edgeHighlightBorderWidth` | Float | `1.5f` | px | |
 | `edgeHighlightOpacity` | Float | `100f` | 0–100 | |
 | `accessibilityMode` | `GlassAccessibilityMode` | `AUTO` | — | `AUTO` honours system high-contrast / reduced-motion / battery saver |
-| `downsampleScale` | Int | `2` | — | Higher = faster, softer |
-| `highQualityBlur` | Boolean | `false` | — | |
+| `globalDownsampleFactor` | Float | `1f` | 0.25–1 | CPU pipeline: upper bound of the scale everything is processed at. The blur already picks the smallest scale that doesn't show |
+| `highQualityBlur` | Boolean | `false` | — | CPU pipeline: blur in linear light, which keeps small highlights bright |
 | `collectFrameStats` | Boolean | `true` | — | Profiling aid; turn off in production |
 | `glassAppearanceListener` | `((Boolean) -> Unit)?` | `null` | — | Fires when backdrop luminance flips light/dark |
 | `backdropSource` | `View?` | `null` | — | Backdrop to capture. `null` = the direct parent. Set it to read a view anywhere in the tree — keeps the GPU pipeline |
@@ -319,7 +317,6 @@ Exact spelling — invented constants are the usual cause of a failed build.
 
 | Enum | Valid values |
 |---|---|
-| `BlurMethod` | `BOX_BLUR` · `BOX_BLUR_CPP` · `IIR_GAUSSIAN` · `IIR_GAUSSIAN_NEON` · `SMART` · `DOWNSAMPLE` |
 | `GlassMaterial` | `REGULAR` · `CLEAR` |
 | `GlassAccessibilityMode` | `AUTO` · `FORCE_FULL` · `FORCE_OPAQUE` |
 | `ScrollEdgeBlurView.Edge` | `TOP` · `BOTTOM` |
@@ -332,7 +329,7 @@ Exact spelling — invented constants are the usual cause of a failed build.
 | `setSecondaryShape(rect: RectF?, cornerRadiusPx: Float = 999f, smoothing: Float = 48f)` | **33+** Two shapes blend with smooth-min, like mercury |
 | `setGlassTint(color: Int, strength: Float)` | Colour the glass; `strength` 0–1 replaces the alpha carried by `color` |
 | `setBackdropSource(source: View?)` | Capture any view instead of the direct parent — free of the hierarchy, **keeps the GPU pipeline** |
-| `setCustomBackdropCapture(capture: (RectF) -> Bitmap?)` | Supply your own backdrop bitmap. Forces the CPU pipeline — prefer `setBackdropSource` |
+| `setCustomBackdropCapture(capture: ((RectF) -> Bitmap?)?)` | Supply your own backdrop bitmap. Forces the CPU pipeline — prefer `setBackdropSource` |
 | `refreshAccessibilityState()` | Re-read system accessibility settings |
 
 `ScrollEdgeBlurView` — progressive scroll-edge blur: `edge`, `maxBlurRadius`,
@@ -439,7 +436,7 @@ Three usual causes, in order of likelihood:
 
 **Does it work below Android 13 (API 33)?**
 Yes, down to API 24. Below 33 the AGSL lens pipeline is unavailable, so the library falls
-back to a C++/NEON blur + chromatic aberration pipeline. The 2.0 properties are accepted
+back to a blur + chromatic aberration pipeline (GPU blur from API 31, C++ below). The 2.0 properties are accepted
 and ignored rather than throwing, so you don't need `Build.VERSION` guards.
 
 **Is it free for commercial use?**
@@ -447,8 +444,8 @@ Yes. MIT — keep the copyright notice, nothing else required.
 
 **What's the performance cost?**
 On a 2024-class device the AGSL pipeline runs the lens in well under 1 ms per frame at 60 fps
-(the demo app's overlay reports live `FrameStats`). The classic pipeline is heavier; tune
-`downsampleScale` and `blurMethod` if you need headroom.
+(the demo app's overlay reports live `FrameStats`). The CPU pipeline (below API 31) is heavier, but only
+runs when something behind the glass changed; lower `globalDownsampleFactor` if you need headroom.
 
 **Why is the artifact `com.github.QWEA0:liquidglass`?**
 The `:liquidglass` module publishes under the group `com.github.QWEA0`, so that is the
@@ -472,23 +469,20 @@ multi-module form `com.github.QWEA0.Liquid-Glass-Android:liquidglass` does **not
 - `LiquidGlassToast` - Glass toast in its own window, above dialogs and bottom sheets
 - `LiquidGlassDialogBuilder` - Material dialog builder that wraps the dialog panel in glass
 - `GlassAccessibility` - Reduce-transparency / reduce-motion / battery-saver detection
-- `EnhancedBlurEffect` - Multi-algorithm blur engine (Box, IIR Gaussian, Downsample)
-- `ChromaticAberrationEffect` - RGB channel separation processor
+- `BackdropNode` / `SourceSnapshot` - GPU recording of the backdrop, made again only when what is behind the glass changed
+- `CpuGlass` - CPU pipeline below API 31: capture, blur, aberration, each only when its input changed
 - `EdgeHighlightEffect` - Dynamic light reflection renderer (classic pipeline)
-- `AsyncRenderer` - Background thread rendering for smooth performance
 
-**Native Optimization:**
-- `gauss_iir_neon.cpp` - ARM NEON SIMD accelerated IIR Gaussian blur
-- `chromatic_aberration.cpp` - Hardware-accelerated RGB separation
-- `boxblur.cpp` - Fast box blur implementation
+**Native code:** `glass.cpp`, one file: Gaussian blur, displacement map, aberration, dispersion
+
+**Checks:** `verify/` holds the property tests of the native kernels, the proofs, and the list of
+invariants the code relies on (`verify/INVARIANTS.md`); `verify/run.sh` runs what needs no device
 
 ### 📊 Performance
 
 - **GPU Lens Pipeline (API 33+)**: single-pass AGSL via RenderEffect — zero bitmap allocation, zero readback; ~0.06 ms CPU record cost per frame, steady 60 fps measured on device
-- **Optimized Rendering**: Smart caching with 3-layer strategy (backdrop → blur → final)
-- **Native Acceleration**: ARM NEON SIMD for 4-8x performance boost (classic pipeline)
-- **Adaptive Quality**: Automatic downsampling for smooth 60fps on mid-range devices
-- **Memory Efficient**: Bitmap pooling and automatic resource recycling
+- **Nothing changed, nothing done**: the backdrop is recorded again only when what is behind the glass changed; presses and moving light only change the effect on it
+- **Small blurs**: a blur runs at the smallest scale that doesn't show (a 12 px radius: 1/16 of the pixels, 40 px: 1/64)
 
 ### 🔧 Requirements
 
@@ -740,7 +734,6 @@ glass.setSecondaryShape(bubbleRect, cornerRadiusPx = 44f, smoothing = 40f)
 glass.blurAmount = 0.0625f
 glass.saturation = 140f
 glass.aberrationIntensity = 2f
-glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 ```
 
 ### 🎛️ 自定义选项
@@ -774,7 +767,6 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 | `elasticity` | Float | `0.15f` | — | 触摸弹性响应 |
 | `enablePressEffect` | Boolean | `true` | — | 按压反馈：缩放到 `pressScale`、拖拽弹性拉伸、透镜按压形变（API 33+） |
 | `pressScale` | Float | `0.95f` | 0.5–1.5 | 按住时的缩放。小于 1 缩小，大于 1 像 iOS 26 交互玻璃那样放大。走 View 变换，可以溢出自身布局边界；玻璃贴着父容器边缘时给父容器设 `clipChildren="false"` |
-| `blurMethod` | `BlurMethod` | `SMART` | — | 合法值见下表 |
 | `enableBackdropBlur` | Boolean | `true` | — | |
 | `enableChromaticAberration` | Boolean | `true` | — | 经典管线 |
 | `enableChromaticDispersion` | Boolean | `false` | — | 物理色散（经典管线） |
@@ -783,8 +775,8 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 | `edgeHighlightBorderWidth` | Float | `1.5f` | px | |
 | `edgeHighlightOpacity` | Float | `100f` | 0–100 | |
 | `accessibilityMode` | `GlassAccessibilityMode` | `AUTO` | — | `AUTO` 尊重系统高对比度 / 移除动画 / 省电模式 |
-| `downsampleScale` | Int | `2` | — | 越大越快越软 |
-| `highQualityBlur` | Boolean | `false` | — | |
+| `globalDownsampleFactor` | Float | `1f` | 0.25–1 | CPU 管线：处理分辨率的上限。模糊本来就会自己选看不出差别的最小分辨率 |
+| `highQualityBlur` | Boolean | `false` | — | CPU 管线：在线性光下模糊，小的亮点不会变暗 |
 | `collectFrameStats` | Boolean | `true` | — | 性能分析用，生产环境关掉 |
 | `glassAppearanceListener` | `((Boolean) -> Unit)?` | `null` | — | 背景明暗翻转时回调 |
 | `backdropSource` | `View?` | `null` | — | 背景来源视图。`null` = 直接父容器；指定后可捕获树中任意位置的视图，且保留 GPU 管线 |
@@ -806,7 +798,6 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 
 | 枚举 | 合法值 |
 |---|---|
-| `BlurMethod` | `BOX_BLUR` · `BOX_BLUR_CPP` · `IIR_GAUSSIAN` · `IIR_GAUSSIAN_NEON` · `SMART` · `DOWNSAMPLE` |
 | `GlassMaterial` | `REGULAR` · `CLEAR` |
 | `GlassAccessibilityMode` | `AUTO` · `FORCE_FULL` · `FORCE_OPAQUE` |
 | `ScrollEdgeBlurView.Edge` | `TOP` · `BOTTOM` |
@@ -819,7 +810,7 @@ glass.blurMethod = BlurMethod.SMART         // 合法枚举名见下方表格
 | `setSecondaryShape(rect: RectF?, cornerRadiusPx: Float = 999f, smoothing: Float = 48f)` | **33+** 双形状 smin 黏连合并 |
 | `setGlassTint(color: Int, strength: Float)` | 给玻璃染色，`strength` 0–1 取代 `color` 自带的 alpha |
 | `setBackdropSource(source: View?)` | 捕获指定视图而非直接父容器，摆脱层级约束，**保留 GPU 管线** |
-| `setCustomBackdropCapture(capture: (RectF) -> Bitmap?)` | 自己提供背景位图。会强制回退 CPU 管线，优先用 `setBackdropSource` |
+| `setCustomBackdropCapture(capture: ((RectF) -> Bitmap?)?)` | 自己提供背景位图。会强制回退 CPU 管线，优先用 `setBackdropSource` |
 | `refreshAccessibilityState()` | 重新读取系统无障碍设置 |
 
 `ScrollEdgeBlurView` —— 滚动边缘渐进模糊：`edge`、`maxBlurRadius`、`bindScrollView(view)`。
@@ -908,16 +899,16 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
    请用图标网格、文字或照片测试。
 
 **Android 13（API 33）以下能用吗？**
-能，最低支持到 API 24。低于 33 时没有 AGSL 透镜管线，会降级到 C++/NEON 的
-模糊 + 色差管线。2.0 的属性会被接受并忽略而不是抛异常，所以不需要写 `Build.VERSION` 判断。
+能，最低支持到 API 24。低于 33 时没有 AGSL 透镜管线，会降级到
+模糊 + 色差管线（API 31 起 GPU 模糊，更低版本用 C++）。2.0 的属性会被接受并忽略而不是抛异常，所以不需要写 `Build.VERSION` 判断。
 
 **可以商用吗？**
 可以。MIT 协议，保留版权声明即可，没有其他要求。
 
 **性能开销多大？**
 2024 年前后的设备上，AGSL 管线在 60 fps 下每帧透镜耗时远低于 1 ms
-（demo app 的悬浮窗会实时显示 `FrameStats`）。经典管线更重一些，
-需要余量时调 `downsampleScale` 和 `blurMethod`。
+（demo app 的悬浮窗会实时显示 `FrameStats`）。CPU 管线（API 31 以下）更重一些，
+但只在玻璃背后的画面变化时才计算；需要余量时调低 `globalDownsampleFactor`。
 
 **为什么依赖坐标是 `com.github.QWEA0:liquidglass`？**
 `:liquidglass` 模块以 `com.github.QWEA0` 为 group 发布，JitPack 对外提供的就是这个坐标。
@@ -940,23 +931,20 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
 - `LiquidGlassToast` - 自带 window、叠在弹窗和底部弹层之上的玻璃 Toast
 - `LiquidGlassDialogBuilder` - 把弹窗面板套进玻璃的 Material 弹窗构建器
 - `GlassAccessibility` - 降低透明度/减弱动效/省电模式检测
-- `EnhancedBlurEffect` - 多算法模糊引擎（Box、IIR 高斯、降采样）
-- `ChromaticAberrationEffect` - RGB 通道分离处理器
+- `BackdropNode` / `SourceSnapshot` - 背景的 GPU 录制，只在玻璃背后的内容变化时重录
+- `CpuGlass` - API 31 以下的 CPU 管线：捕获、模糊、色差，各自只在输入变化时重算
 - `EdgeHighlightEffect` - 动态光线反射渲染器（经典管线）
-- `AsyncRenderer` - 后台线程渲染，保证流畅性能
 
-**原生优化：**
-- `gauss_iir_neon.cpp` - ARM NEON SIMD 加速的 IIR 高斯模糊
-- `chromatic_aberration.cpp` - 硬件加速的 RGB 分离
-- `boxblur.cpp` - 快速盒式模糊实现
+**原生代码：** `glass.cpp` 一个文件：高斯模糊、位移贴图、色差、色散
+
+**验证：** `verify/` 里是原生核的性质测试、形式化证明，以及代码依赖的不变量清单
+（`verify/INVARIANTS.md`）；`verify/run.sh` 运行其中不需要设备的部分
 
 ### 📊 性能
 
 - **GPU 透镜管线（API 33+）**：单 pass AGSL + RenderEffect——零 Bitmap 分配、零像素回读；真机实测每帧 CPU 录制开销约 0.06ms，稳定 60fps
-- **优化渲染**：智能三层缓存策略（背景 → 模糊 → 最终结果）
-- **原生加速**：ARM NEON SIMD 提供 4-8 倍性能提升（经典管线）
-- **自适应质量**：自动降采样，在中端设备上保持流畅 60fps
-- **内存高效**：位图池和自动资源回收
+- **没变就不做**：只有玻璃背后的内容变化时才重录背景，按压和移动的光源只改它上面的效果
+- **小尺寸模糊**：在看不出差别的最小分辨率上模糊（半径 12 px 只处理 1/16 的像素，40 px 只处理 1/64）
 
 ### 🔧 要求
 

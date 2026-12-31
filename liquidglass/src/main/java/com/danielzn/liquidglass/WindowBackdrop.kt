@@ -47,7 +47,21 @@ class WindowBackdrop @JvmOverloads constructor(
         dirty = false
         GlassStats.windowCopies++
     }
+
+    override fun onCopyFailed() {
+        dirty = true
+    }
+
     private var observing: ViewTreeObserver? = null
+
+    /** Listens to the window's draws; its observer is another one after the decor was attached (again). */
+    private fun observe() {
+        val o = decor?.viewTreeObserver ?: return
+        if (o === observing || !o.isAlive) return
+        o.removeOnDrawListener(onDraw)    // the old observer's listeners may have moved into this one
+        o.addOnDrawListener(onDraw)
+        observing = o
+    }
 
     init {
         framesPerSecond = 5f
@@ -80,10 +94,7 @@ class WindowBackdrop @JvmOverloads constructor(
 
     override fun attach(glass: View) {
         (under as? GlassAttachable)?.attach(glass)
-        val d = decor
-        if (observing == null && d != null && d.viewTreeObserver.isAlive) {
-            observing = d.viewTreeObserver.also { it.addOnDrawListener(onDraw) }
-        }
+        observe()
         super.attach(glass)
     }
 
@@ -98,7 +109,7 @@ class WindowBackdrop @JvmOverloads constructor(
     }
 
     override fun release() {
-        observing?.let { if (it.isAlive) it.removeOnDrawListener(onDraw) }
+        decor?.viewTreeObserver?.let { if (it.isAlive) it.removeOnDrawListener(onDraw) }
         observing = null
         super.release()
     }

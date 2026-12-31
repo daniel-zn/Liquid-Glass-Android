@@ -67,6 +67,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import com.danielzn.liquidglass.blur.NativeGauss
 import com.danielzn.liquidglass.demo.R
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -1963,7 +1964,7 @@ class ProfessionalDemoActivity : AppCompatActivity() {
     }
 
     /**
-     * 桌面截图按 1/4 解码，用库的 CPU 模糊跑一遍（半径 12 ≈ 全分辨率 48px，约 16pt），跨页复用。
+     * 桌面截图按 1/4 解码，用库的 CPU 模糊跑一遍（σ 7.2 ≈ 全分辨率 29px），跨页复用。
      * iOS 控制中心的底子模糊得并不重：dock 图标还是一团团分开的色块，图标之间的黑壁纸也还是黑的。
      * 截图顶部 50pt 是桌面的状态栏和灵动岛，控制中心的底子里没有这些，先用旁边的壁纸色抹平
      */
@@ -1976,11 +1977,8 @@ class ProfessionalDemoActivity : AppCompatActivity() {
         val ptPx = src.width / 430f
         val fill = src.getPixel((40f * ptPx).toInt(), (30f * ptPx).toInt())
         Canvas(src).drawRect(0f, 0f, src.width.toFloat(), 50f * ptPx, Paint().apply { color = fill })
-        val blurred = AdvancedFastBlur().blur(src, 12f, 1f)
-        // 模糊结果来自库的位图池，拷一份自己持有
-        val result = blurred.copy(Bitmap.Config.ARGB_8888, false)
-        src.recycle()
-        return result
+        NativeGauss.blur(src, src, 7.2f, false)
+        return src
     }
 
     /** 场景 4：液态融合（拖动圆形玻璃靠近胶囊 dock，边缘 smin 黏连合并；API 33+） */
@@ -2760,8 +2758,6 @@ class ProfessionalDemoActivity : AppCompatActivity() {
         target.aberrationRedOffset = src.aberrationRedOffset
         target.aberrationGreenOffset = src.aberrationGreenOffset
         target.aberrationBlueOffset = src.aberrationBlueOffset
-        target.blurMethod = src.blurMethod
-        target.chromaticAberrationMode = src.chromaticAberrationMode
         target.globalDownsampleFactor = src.globalDownsampleFactor
         target.aberrationDownsample = src.aberrationDownsample
     }
@@ -3064,53 +3060,8 @@ class ProfessionalDemoActivity : AppCompatActivity() {
     private fun buildCpuOptions(group: LinearLayout) {
         addNote(group, getString(R.string.section_cpu_options))
 
-        // 模糊算法
-        val methods = listOf(
-            getString(R.string.blur_method_smart) to BlurMethod.SMART,
-            getString(R.string.blur_method_box) to BlurMethod.BOX_BLUR,
-            getString(R.string.blur_method_box_cpp) to BlurMethod.BOX_BLUR_CPP,
-            getString(R.string.blur_method_iir) to BlurMethod.IIR_GAUSSIAN,
-            getString(R.string.blur_method_neon) to BlurMethod.IIR_GAUSSIAN_NEON,
-            getString(R.string.blur_method_box3) to BlurMethod.BOX3,
-            getString(R.string.blur_method_downsample) to BlurMethod.DOWNSAMPLE
-        )
-        addLabel(group, getString(R.string.section_blur_method))
-        val spinner = Spinner(this)
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, methods.map { it.first })
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        spinner.adapter = adapter
-        spinner.setSelection(methods.indexOfFirst { it.second == glassView.blurMethod }.coerceAtLeast(0))
-        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                applyGlass { it.blurMethod = methods[position].second }
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-        group.addView(spinner)
-
-        // 色差实现
-        addLabel(group, getString(R.string.section_aberration_method))
-        val modes = listOf(
-            ChromaticAberrationEffect.PerformanceMode.AUTO,
-            ChromaticAberrationEffect.PerformanceMode.CPP,
-            ChromaticAberrationEffect.PerformanceMode.KOTLIN
-        )
-        addSegmented(
-            group,
-            listOf(getString(R.string.impl_auto), "C++", "Kotlin"),
-            modes.indexOf(glassView.chromaticAberrationMode).coerceAtLeast(0)
-        ) { index ->
-            applyGlass { it.chromaticAberrationMode = modes[index] }
-        }
-
-        addSwitchRow(group, getString(R.string.switch_bilinear_interpolation), glassView.aberrationUseBilinearInterpolation) { checked ->
-            applyGlass { it.aberrationUseBilinearInterpolation = checked }
-        }
         addSwitchRow(group, getString(R.string.switch_high_quality), glassView.highQualityBlur) { checked ->
             applyGlass { it.highQualityBlur = checked }
-        }
-        addSwitchRow(group, getString(R.string.switch_enable_optimized_capture), glassView.enableOptimizedCapture) { checked ->
-            applyGlass { it.enableOptimizedCapture = checked }
         }
 
         // 全局下采样 0.25 - 1.0
@@ -3457,7 +3408,7 @@ class ProfessionalDemoActivity : AppCompatActivity() {
             "${stats.effectName} · RenderEffect\n" +
                 "record ${fmt(stats.totalMs)}ms · $fps FPS"
         } else {
-            "CPU · ${glassView.blurMethod}\n" +
+            "CPU\n" +
                 "capture ${fmt(stats.captureMs)} | blur ${fmt(stats.blurMs)} | " +
                 "effect ${fmt(stats.effectMs)}\n" +
                 "total ${fmt(stats.totalMs)}ms · $fps FPS · " +

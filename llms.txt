@@ -150,7 +150,6 @@ glass.enableDynamicBackground = true   // REQUIRED if the backdrop moves or the 
 
 Wrong enum constants are the usual cause of a failed build. These are the only valid names:
 
-- `BlurMethod`: `BOX_BLUR`, `BOX_BLUR_CPP`, `IIR_GAUSSIAN`, `IIR_GAUSSIAN_NEON`, `SMART`, `DOWNSAMPLE`
 - `GlassMaterial`: `REGULAR`, `CLEAR`
 - `GlassAccessibilityMode`: `AUTO`, `FORCE_FULL`, `FORCE_OPAQUE`
 - `ScrollEdgeBlurView.Edge`: `TOP`, `BOTTOM`
@@ -184,7 +183,7 @@ Wrong enum constants are the usual cause of a failed build. These are the only v
   the glass itself or one of its descendants. When the source is an ancestor of the glass, the
   branch that contains the glass is captured last, so siblings drawn after that branch end up
   beneath it, and scale/rotation on containers along the branch is not applied to their content.
-- `LiquidGlassView.setCustomBackdropCapture(capture: (RectF) -> Bitmap?)` — supply the backdrop
+- `LiquidGlassView.setCustomBackdropCapture(capture: ((RectF) -> Bitmap?)?)` — supply the backdrop
   bitmap yourself. Forces the CPU pipeline (disables the API 31+/33+ GPU paths); prefer
   `backdropSource` unless the backdrop is not a View at all.
 - Glass inside a `Dialog` / `BottomSheetDialog` / `PopupWindow` works (own window), with three

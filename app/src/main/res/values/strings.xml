@@ -19,69 +19,30 @@
 
     <!-- Render Path Section -->
     <string name="section_render_path">Render Path</string>
-    <string name="switch_gpu_render">GPU Accelerated Rendering (API 31+)</string>
     <string name="gpu_render_desc">When ON, blur/saturation (and chromatic aberration on API 33+) run entirely on the GPU via RenderEffect, and the CPU algorithm options below have no effect. Turn OFF to test CPU algorithms (blur method, C++/Kotlin aberration, downsampling, etc.).</string>
 
-    <!-- Blur Method Section -->
-    <string name="section_blur_method">Blur Algorithm</string>
-    <string name="current_blur_method">Current: Smart Selection</string>
-    <string name="blur_method_smart">Smart Selection (Recommended)</string>
-    <string name="blur_method_box">Box Blur (Kotlin)</string>
-    <string name="blur_method_box_cpp">Box Blur (C++)</string>
-    <string name="blur_method_iir">IIR Gaussian (Scalar)</string>
-    <string name="blur_method_neon">IIR Gaussian (NEON)</string>
-    <string name="blur_method_box3">Box3 Fast Blur</string>
-    <string name="blur_method_downsample">Downsample Pipeline</string>
-    <string name="blur_method_desc">• Smart Selection: Auto choose optimal algorithm\n• Box Blur (Kotlin): Traditional box blur (Kotlin)\n• Box Blur (C++): Native box blur (C++, faster)\n• IIR Gaussian: C++ recursive Gaussian blur\n• IIR NEON: ARM SIMD vectorized\n• Box3: 3-pass box approximation\n• Downsample: Strong blur optimization</string>
-
-    <!-- Aberration Method Section -->
-    <string name="section_aberration_method">Chromatic Aberration Algorithm</string>
-    <string name="current_aberration_method">Current: Auto Selection</string>
-    <string name="aberration_method_auto">Auto Selection (Recommended)</string>
-    <string name="aberration_method_cpp">C++ Implementation (High Performance)</string>
-    <string name="aberration_method_kotlin">Kotlin Implementation (Compatible)</string>
-    <string name="aberration_method_desc">• Auto Selection: Smart choice based on image size\n• C++ Implementation: High-performance native (3-5x boost)\n• Kotlin Implementation: Pure Kotlin (better compatibility)\n\nRecommended:\n- Large/Real-time → C++ Implementation\n- Small/Static → Kotlin Implementation</string>
-
     <!-- Effect Switches -->
-    <string name="section_effect_switches">Effect Switches</string>
     <string name="switch_enable_blur">Enable Blur Effect</string>
-    <string name="switch_enable_aberration">Enable Chromatic Aberration</string>
-    <string name="switch_enable_chromatic_effect">Enable Chromatic Effect</string>
-    <string name="switch_enable_saturation">Enable Saturation Adjustment</string>
 
     <!-- Parameters -->
-    <string name="section_blur_params">Blur Parameters</string>
     <string name="blur_amount">Blur Amount: %.3f</string>
 
-    <string name="section_saturation">Saturation</string>
     <string name="saturation_value">Saturation: %d%%</string>
 
-    <string name="section_aberration">Chromatic Aberration Intensity</string>
     <string name="aberration_value">Aberration: %.1f</string>
 
     <!-- Downsample -->
-    <string name="section_global_downsample">Global Downsample (All Effects)</string>
     <string name="global_downsample_value">Global Downsample: %.2fx</string>
-    <string name="global_downsample_none">Global Downsample: 1.00x (No Downsample)</string>
 
-    <string name="section_aberration_downsample">Chromatic Aberration Downsample</string>
     <string name="aberration_downsample_value">Aberration Downsample: %.2fx</string>
 
     <!-- Channel Offset -->
-    <string name="section_channel_offset">Channel Offset</string>
     <string name="red_offset">Red Offset: %.2f</string>
     <string name="green_offset">Green Offset: %.2f</string>
     <string name="blue_offset">Blue Offset: %.2f</string>
 
     <!-- Quality -->
     <string name="switch_high_quality">High Quality Blur (Linear Color Space)</string>
-
-    <!-- Image Size Info -->
-    <string name="section_image_size">Image Size Info</string>
-    <string name="image_size_waiting">Waiting for data…</string>
-    <string name="captured_size">Captured Size: %s</string>
-    <string name="blurred_size">Actual Blur Size: %s</string>
-    <string name="size_info_desc">Note:\n- Captured Size = LiquidGlass button size\n- Blur Size = Actual processed image size\n- If different, downsample optimization is used</string>
 
     <!-- Background & Language Section -->
     <string name="section_background_language">Background &amp; Language</string>
@@ -90,36 +51,18 @@
     <string name="github_star_button">★ Star on GitHub</string>
     <string name="button_language_chinese">切换到中文</string>
     <string name="button_language_english">Switch to English</string>
-    <string name="current_language">Current Language: English</string>
 
     <!-- Toast Messages -->
     <string name="toast_image_selected">Background image updated</string>
-    <string name="toast_language_changed">Language changed to English</string>
     <string name="toast_no_image_selected">No image selected</string>
 
-    <!-- Performance Display -->
-    <string name="fps_format">FPS: ~%d</string>
-    <string name="capture_time">Capture: %sms</string>
-    <string name="blur_time">Blur: %sms (%s)</string>
-    <string name="aberration_time">Aberration: %sms (%s)</string>
-    <string name="total_time">Total: %sms</string>
-
     <!-- Edge Highlight -->
-    <string name="section_edge_highlight">Edge Highlight</string>
     <string name="switch_enable_edge_highlight">Enable Edge Highlight</string>
     <string name="switch_over_light">Over Light Mode</string>
     <string name="border_width">Border Width: %.1f px</string>
     <string name="highlight_opacity">Highlight Opacity: %.0f%%</string>
 
-    <!-- Chromatic Aberration Quality -->
-    <string name="section_aberration_quality">Chromatic Aberration Quality</string>
-    <string name="switch_bilinear_interpolation">Use Bilinear Interpolation (High Quality)</string>
-    <string name="bilinear_desc">• Enabled: Smooth sampling, no mosaic (2-3x slower)\n• Disabled: Nearest-neighbor, faster (may have slight mosaic)\n\nNote: Affects both Kotlin and C++ implementations.</string>
-
     <!-- Chromatic Dispersion (NEW) -->
-    <string name="section_chromatic_dispersion">Chromatic Dispersion (Physics-Based)</string>
-    <string name="switch_enable_dispersion">Enable Chromatic Dispersion</string>
-    <string name="dispersion_desc">Physics-based glass dispersion effect using Snell\'s law.\n• Realistic glass/crystal effect\n• Edge-based refraction\n• RGB wavelength separation</string>
 
     <string name="dispersion_thickness">Refraction Thickness: %.0fpx</string>
     <string name="dispersion_factor">Refraction Factor: %.2f</string>
@@ -132,17 +75,10 @@
     <string name="preset_crystal">Crystal</string>
     <string name="preset_rainbow">Rainbow</string>
     <string name="preset_subtle">Subtle</string>
-    <string name="preset_custom">Custom</string>
 
     <!-- Effect Algorithm Selection -->
-    <string name="effect_algorithm">Effect Algorithm</string>
     <string name="algorithm_aberration">Chromatic Aberration</string>
     <string name="algorithm_dispersion">Chromatic Dispersion</string>
-
-    <!-- Optimized Capture -->
-    <string name="section_optimized_capture">Optimized Capture</string>
-    <string name="switch_enable_optimized_capture">Enable Optimized Capture</string>
-    <string name="optimized_capture_desc">• Enabled: Capture only rounded corner area, reduce rendering\n• Disabled: Capture full rectangular area\n\nUse cases: Rounded buttons, rounded cards\nPerformance gain: ~5-8%</string>
 
     <!-- Demo Scenes -->
     <string name="scene_playground">Playground</string>
@@ -154,10 +90,8 @@
     <string name="section_glass_params">Glass Parameters (GPU + CPU)</string>
     <string name="section_color_effect">Color Effect</string>
     <string name="section_cpu_options">CPU Algorithm Options</string>
-    <string name="render_gpu_first">GPU First</string>
     <string name="render_force_cpu">Force CPU</string>
     <string name="effect_none">None</string>
-    <string name="impl_auto">Auto</string>
     <string name="corner_radius_value">Corner Radius: %.0f px</string>
     <string name="displacement_scale_value">Displacement Scale: %.0f</string>
     <string name="displacement_mode">Displacement Mode</string>
@@ -197,7 +131,6 @@
     <string name="simulate_api_desc">Clamps the pipeline tier to preview older devices: 36+ AGSL color filter/blend extras · 33–35 lens · 31–32 classic GPU · ≤30 CPU. The overlay shows real → effective API.</string>
     <string name="render_lens">Lens 2.0</string>
     <string name="render_classic_gpu">Classic GPU</string>
-    <string name="section_lens">Liquid Glass 2.0 · Lens (API 33+)</string>
     <string name="lens_note">Single-pass AGSL lens: real SDF refraction, edge dispersion, normal-driven rim light (two symmetric lobes, gravity-sensor light), adaptive tint and liquid merge. Falls back automatically below API 33.</string>
     <string name="lens_material">Material</string>
     <string name="material_regular">Regular</string>

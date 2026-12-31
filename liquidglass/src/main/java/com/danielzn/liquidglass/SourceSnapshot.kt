@@ -1,0 +1,88 @@
+package com.danielzn.liquidglass
+
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+
+/**
+ * What a recording of a backdrop source for one glass is made of, so that it is made again only when that
+ * changes: at every level from the source down to the glass the size, the scroll position, and which children
+ * are drawn. What the children themselves show is not part of it, the recording refers to them.
+ */
+internal class SourceSnapshot {
+    private var then = IntArray(32)
+    private var now = IntArray(32)
+    private var size = 0
+    private var last = -1
+
+    /** Takes a new snapshot; whether it differs from the last one. */
+    fun update(source: View, glass: View): Boolean {
+        take(source, glass)
+        var same = size == last
+        var i = 0
+        while (same && i < size) {
+            same = now[i] == then[i]
+            i++
+        }
+        if (same) return false
+        val swap = then
+        then = now
+        now = swap
+        last = size
+        return true
+    }
+
+    /** Whether [update] would find a difference; does not take the new state as the last one. */
+    fun differs(source: View, glass: View): Boolean {
+        if (last < 0) return false
+        take(source, glass)
+        if (size != last) return true
+        for (i in 0 until size) if (now[i] != then[i]) return true
+        return false
+    }
+
+    fun clear() {
+        last = -1
+    }
+
+    private fun take(source: View, glass: View) {
+        size = 0
+        add(if (BackdropCapture.isRecording) 1 else 0)
+        var branch: View = glass
+        var host = glass.parent
+        while (host is View && branch !== source) {
+            // Levels between the glass and the source; above the source there is nothing of interest
+            level(host, branch)
+            branch = host
+            if (host === source) return
+            host = host.parent
+        }
+        // The glass is not inside the source: only the source itself counts
+        size = 1
+        level(source, null)
+    }
+
+    private fun level(host: View, branch: View?) {
+        add(host.width)
+        add(host.height)
+        add(host.scrollX)
+        add(host.scrollY)
+        if (branch != null) {
+            add(branch.x.toRawBits())
+            add(branch.y.toRawBits())
+        }
+        if (host !is ViewGroup) return
+        for (i in 0 until host.childCount) {
+            val child = host.getChildAt(i)
+            if (child === branch) return  // what follows is in front of the glass
+            if (child.visibility != View.VISIBLE || child is SurfaceView) continue
+            add(System.identityHashCode(child))
+        }
+    }
+
+    private fun add(value: Int) {
+        if (size == now.size) now = now.copyOf(size * 2)
+        if (then.size < now.size) then = then.copyOf(now.size)
+        now[size++] = value
+    }
+}

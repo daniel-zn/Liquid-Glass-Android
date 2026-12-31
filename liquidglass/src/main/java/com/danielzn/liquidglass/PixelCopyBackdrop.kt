@@ -15,21 +15,15 @@ import android.view.View
 import androidx.annotation.RequiresApi
 
 /**
- * A small, periodically refreshed PixelCopy of something outside the view tree ([SurfaceBackdrop]:
- * a SurfaceView's picture; [WindowBackdrop]: another window's last frame), drawn under the
- * backdrop of the glass views attached to it. The rest of this comment is about the video case.
+ * A small, periodically refreshed [PixelCopy] of something outside the view tree, drawn under the
+ * backdrop of the glass views attached to it: a SurfaceView's picture ([SurfaceBackdrop]), whose
+ * frames SurfaceFlinger composites where the window can't record them, or another window's last
+ * frame ([WindowBackdrop]).
  *
- * A small, periodically refreshed copy of a SurfaceView's picture (a video, a camera
- * preview), drawn under the backdrop of the glass views attached to it.
- *
- * A SurfaceView's frames are composited by SurfaceFlinger, outside the view tree, so glass in
- * the window can't record them. This copies the surface with [PixelCopy] into a downscaled
- * bitmap (blurred and refracted by the glass anyway) at [framesPerSecond], and invalidates the
- * attached glass after each copy. Two bitmaps are allocated once and reused (no per-frame
- * allocation); the copy runs on its own thread.
- *
- * It copies only while [running] and at least one attached glass is shown; otherwise it does
- * nothing at all (no timer). [framesPerSecond] = 0 copies once per [refresh] (a still per clip).
+ * The copy is downscaled (the glass blurs and refracts it anyway), made on a thread of its own into
+ * one of two reused bitmaps at [framesPerSecond], and the attached glass is invalidated after each
+ * one. Only while [running] and at least one attached glass is shown; otherwise there is no timer at
+ * all. [framesPerSecond] = 0 copies once per [refresh] (a still per clip).
  */
 @RequiresApi(Build.VERSION_CODES.N)
 abstract class PixelCopyBackdrop(
@@ -55,6 +49,9 @@ abstract class PixelCopyBackdrop(
     /** The copy is being made now: the change it reflects is taken. */
     protected open fun onCopyStarted() {}
 
+    /** The copy that was being made failed: the change it was to reflect is still to be copied. */
+    protected open fun onCopyFailed() {}
+
     /** Copies per second while running and shown; 0 = only on [refresh]. */
     var framesPerSecond: Float = 10f
         set(value) {
@@ -67,7 +64,7 @@ abstract class PixelCopyBackdrop(
         set(value) {
             if (field == value) return
             field = value
-            if (value) refresh() else { main.removeCallbacks(tick); scheduled = false; pending = false }
+            if (value) refresh() else { main.removeCallbacks(tick); scheduled = false }
         }
 
     /** Copy statistics (for measuring): copies done, failures, mean and worst ms per copy. */
@@ -83,30 +80,47 @@ abstract class PixelCopyBackdrop(
 
     protected val panes = ArrayList<View>()
     private val main = Handler(Looper.getMainLooper())
-    private var thread: HandlerThread? = null
-    private var copyHandler: Handler? = null
+    private var worker: Worker? = null
     private val buffers = arrayOfNulls<Bitmap>(2)
-    @Volatile private var front = -1
-    private var back = 0
-    private var pending = false
+    private val swap = DoubleBuffer()
+    /** [refresh] was called and its copy hasn't started yet. */
+    private var asked = false
     private var requestedAt = 0L
+    private var failuresInRow = 0
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val dst = Rect()
 
     private var scheduled = false
     private val tick = Runnable { scheduled = false; copyNow() }
-    private val delivered = Runnable { onCopied() }
-    private var lastResult = PixelCopy.SUCCESS
 
-    private val listener = PixelCopy.OnPixelCopyFinishedListener { result ->
-        lastResult = result
-        main.post(delivered)
+    /** The copy thread. One that was released delivers nothing any more, however late its copy ends. */
+    private inner class Worker {
+        val thread = HandlerThread("glass-backdrop").apply { start() }
+        val handler = Handler(thread.looper)
+        @Volatile var target: Bitmap? = null
+        @Volatile private var result = PixelCopy.SUCCESS
+        private val delivered = Runnable { if (worker === this) onCopied(result) }
+        private val listener = PixelCopy.OnPixelCopyFinishedListener { finish(it) }
+        val copy = Runnable {
+            val bmp = target ?: return@Runnable
+            try {
+                request(bmp, listener, handler)
+            } catch (e: IllegalArgumentException) {
+                // The surface went away between the check and the request.
+                finish(PixelCopy.ERROR_SOURCE_INVALID)
+            }
+        }
+
+        private fun finish(code: Int) {
+            result = code
+            main.post(delivered)
+        }
     }
 
     /** Glass that shows this backdrop (a [LiquidGlassDrawable]'s host attaches itself when it is the underlay). */
     override fun attach(glass: View) {
         if (!panes.contains(glass)) panes.add(glass)
-        if (front < 0 || framesPerSecond > 0f) schedule()
+        schedule()
     }
 
     override fun detach(glass: View) {
@@ -115,32 +129,37 @@ abstract class PixelCopyBackdrop(
 
     /** An attached glass drew (it may have just been shown again): keep copying if idle. */
     override fun onGlassDrawn() {
-        if (running && !pending && !scheduled) schedule()
+        if (!scheduled) schedule()
     }
 
     /** Copy once now (a new clip, a seek), then continue at [framesPerSecond]. */
     fun refresh() {
+        asked = true
         main.removeCallbacks(tick)
         scheduled = true
         main.post(tick)
     }
 
-    private var version = 0
+    @Volatile private var version = 0
     override val underlayVersion: Int get() = version
 
-    /** The picture to draw, or null before the first copy. */
+    /**
+     * The picture to draw, or null before the first copy. Another thread that remembers which picture it
+     * has reads [underlayVersion] first: the picture it then gets is at least as new as that.
+     */
     val frame: Bitmap?
-        get() = front.takeIf { it >= 0 }?.let { buffers[it] }
+        get() = swap.front.let { if (it < 0) null else buffers[it] }
 
     /** Frees the thread and the bitmaps. */
     open fun release() {
         running = false
         main.removeCallbacksAndMessages(null)
-        thread?.quitSafely()
-        thread = null
-        copyHandler = null
-        front = -1
+        scheduled = false
+        worker?.thread?.quitSafely()
+        worker = null
+        swap.reset()
         buffers.fill(null)
+        version++
     }
 
     override fun drawUnderlay(canvas: Canvas) {
@@ -154,54 +173,46 @@ abstract class PixelCopyBackdrop(
         return false
     }
 
+    /** Nothing new to copy: the shown picture is the source's, or a still that nobody asked to renew. */
+    private fun upToDate(): Boolean =
+        swap.front >= 0 && (!sourceChanged() || (framesPerSecond <= 0f && !asked))
+
     protected fun schedule() {
         main.removeCallbacks(tick)
         scheduled = false
-        if (!running || pending) return
-        if (!anyShown()) return
-        if (framesPerSecond <= 0f && front >= 0) return
-        if (front >= 0 && !sourceChanged()) return
+        if (!running || swap.busy || !anyShown() || upToDate()) return
         scheduled = true
-        main.postDelayed(tick, GlassGeometry.nextCopyDelay(framesPerSecond, requestedAt, SystemClock.uptimeMillis()))
+        val now = SystemClock.uptimeMillis()
+        main.postDelayed(tick, maxOf(
+            GlassGeometry.nextCopyDelay(framesPerSecond, requestedAt, now),
+            GlassGeometry.retryDelay(failuresInRow, requestedAt, now)
+        ))
     }
 
     private fun copyNow() {
-        if (!running || pending || !anyShown()) return
-        if (front >= 0 && !sourceChanged()) return
-        if (!canCopy()) return
-        onCopyStarted()
-        val handler = copyHandler ?: HandlerThread("glass-backdrop").let { t ->
-            t.start()
-            thread = t
-            Handler(t.looper).also { copyHandler = it }
-        }
-        back = if (front == 0) 1 else 0
-        val bmp = buffers[back] ?: Bitmap.createBitmap(copyWidth, copyHeight, Bitmap.Config.ARGB_8888)
-            .also { buffers[back] = it }
-        pending = true
+        if (!running || swap.busy || !anyShown() || upToDate()) return
         requestedAt = SystemClock.uptimeMillis()
-        target = bmp
-        // Before API 34 PixelCopy blocks the calling thread until the copy is done: not the UI thread.
-        handler.post(request)
-    }
-
-    @Volatile private var target: Bitmap? = null
-    private val request = Runnable {
-        val bmp = target ?: return@Runnable
-        try {
-            request(bmp, listener, copyHandler ?: return@Runnable)
-        } catch (e: IllegalArgumentException) {
-            // The surface went away between the check and the request.
-            lastResult = PixelCopy.ERROR_SOURCE_INVALID
-            main.post(delivered)
+        if (!canCopy()) {
+            // The source isn't there yet, and it won't say when it is: look again, less and less often.
+            failuresInRow++
+            schedule()
+            return
         }
+        asked = false
+        onCopyStarted()
+        val w = worker ?: Worker().also { worker = it }
+        val back = swap.begin()
+        w.target = buffers[back] ?: Bitmap.createBitmap(copyWidth, copyHeight, Bitmap.Config.ARGB_8888)
+            .also { buffers[back] = it }
+        // Before API 34 PixelCopy blocks the calling thread until the copy is done: not the UI thread.
+        w.handler.post(w.copy)
     }
 
-    private fun onCopied() {
-        pending = false
+    private fun onCopied(result: Int) {
         val ms = (SystemClock.uptimeMillis() - requestedAt).toFloat()
-        if (lastResult == PixelCopy.SUCCESS) {
-            front = back
+        if (result == PixelCopy.SUCCESS) {
+            failuresInRow = 0
+            swap.publish()
             version++
             copies++
             lastCopyMs = ms
@@ -213,8 +224,12 @@ abstract class PixelCopyBackdrop(
             }
             onFrame?.run()
         } else {
+            swap.cancel()
             failures++
-            if (failures <= 3) Log.w(TAG, "PixelCopy failed: $lastResult")
+            failuresInRow++
+            asked = true
+            onCopyFailed()
+            if (failures <= 3) Log.w(TAG, "PixelCopy failed: $result")
         }
         schedule()
     }

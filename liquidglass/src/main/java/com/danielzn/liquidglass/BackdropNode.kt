@@ -1,0 +1,168 @@
+package com.danielzn.liquidglass
+
+import android.graphics.Canvas
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
+import android.os.Build
+import android.view.View
+import androidx.annotation.RequiresApi
+import kotlin.math.ceil
+
+/**
+ * A GPU recording of what is behind a piece of glass, made again only when something it depends on changed:
+ * where the glass is over its source, its size, which views the source draws behind it, the underlay's
+ * picture, or a request of the glass ([GlassSurface.glassBackdropVersion]). What those views themselves draw
+ * is not among them: the recording refers to them and HWUI renders it again by itself.
+ *
+ * Presses, moving light and other changes of the glass alone go into the effect on [node], so then neither the
+ * backdrop nor, when it is scaled down, its blur is rendered again.
+ */
+@RequiresApi(Build.VERSION_CODES.S)
+internal class BackdropNode {
+
+    /** The backdrop at full size, its origin `margin` pixels outside the glass. The owner sets its effect. */
+    val node = RenderNode("LiquidGlassBackdrop")
+
+    /** The backdrop scaled down and blurred there; [node] draws it scaled back up. */
+    private val blurNode = RenderNode("LiquidGlassBackdropBlur")
+    private var blurRadius = Float.NaN
+
+    /** Where the glass starts, in source pixels (after [locate]). */
+    val offset = IntArray(2)
+
+    private val snapshot = SourceSnapshot()
+    private var recorded = false
+    private val lastOffset = IntArray(2)
+    private var lastWidth = 0
+    private var lastHeight = 0
+    private var lastMargin = 0
+    private var lastScale = 0f
+    private var lastUnderlay: BackdropUnderlay? = null
+    private var lastUnderlayVersion = 0
+    private var lastVersion = 0
+    private var lastSource: View? = null
+    private var asked = false  // the glass itself asked for the recording under way
+    private val capture = BackdropCapture()
+
+    /** Whether [source] now draws other views behind [glass] than in the last recording. */
+    fun sourceChanged(source: View, glass: View): Boolean =
+        recorded && source === lastSource && snapshot.differs(source, glass)
+
+    fun locate(hostView: View, source: View, x: Int, y: Int) {
+        BackdropCapture.offset(hostView, source, offset)
+        offset[0] += x
+        offset[1] += y
+    }
+
+    /**
+     * Brings the recording up to date for [width] x [height] pixels of glass at [offset] plus [margin] all
+     * around. With [scale] < 1 it is made at that scale and blurred by [blur] (in full size pixels) there.
+     *
+     * @return whether anything was recorded
+     */
+    fun update(
+        hostView: View, surface: GlassSurface, source: View,
+        width: Int, height: Int, margin: Int, scale: Float, blur: Float
+    ): Boolean {
+        if (scale < 1f) setBlur(blur * scale)
+        val underlay = surface.glassUnderlay
+        val underlayVersion = underlay?.underlayVersion ?: 0
+        val version = surface.glassBackdropVersion
+        asked = version != lastVersion
+        val views = snapshot.update(source, hostView)
+        if (recorded && !views && !asked && source === lastSource &&
+            offset[0] == lastOffset[0] && offset[1] == lastOffset[1] &&
+            width == lastWidth && height == lastHeight && margin == lastMargin && scale == lastScale &&
+            underlay === lastUnderlay && underlayVersion == lastUnderlayVersion
+        ) return false
+        recorded = true
+        lastSource = source
+        lastOffset[0] = offset[0]
+        lastOffset[1] = offset[1]
+        lastWidth = width
+        lastHeight = height
+        lastMargin = margin
+        lastScale = scale
+        lastUnderlay = underlay
+        lastUnderlayVersion = underlayVersion
+        lastVersion = version
+
+        val w = width + 2 * margin
+        val h = height + 2 * margin
+        if (scale < 1f) {
+            val sw = ceil(w * scale).toInt().coerceAtLeast(1)
+            val sh = ceil(h * scale).toInt().coerceAtLeast(1)
+            blurNode.setPosition(0, 0, sw, sh)
+            blurNode.record(sw, sh) {
+                it.scale(scale, scale)
+                drawBackdrop(it, hostView, surface, source, margin, scale)
+            }
+            node.record(w, h) {
+                it.scale(1f / scale, 1f / scale)
+                it.drawRenderNode(blurNode)
+            }
+        } else {
+            node.record(w, h) { drawBackdrop(it, hostView, surface, source, margin, scale) }
+        }
+        return true
+    }
+
+    private fun setBlur(radius: Float) {
+        if (radius == blurRadius) return
+        blurRadius = radius
+        blurNode.setRenderEffect(blurEffect(radius))
+    }
+
+    private var nodeBlur = 0f
+
+    /** For an owner that sets no effect on [node] itself: blurs it by [radius] at full size, 0 for not at all. */
+    fun setNodeBlur(radius: Float) {
+        if (radius == nodeBlur) return
+        nodeBlur = radius
+        node.setRenderEffect(blurEffect(radius))
+    }
+
+    private fun blurEffect(radius: Float): RenderEffect? =
+        if (radius > 0.01f) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null
+
+    /** The panel's shared backdrop if [hostView] is a control on a glass panel, else a capture of its own. */
+    private fun drawBackdrop(canvas: Canvas, hostView: View, surface: GlassSurface, source: View, margin: Int, scale: Float) {
+        canvas.translate((margin - offset[0]).toFloat(), (margin - offset[1]).toFloat())
+        val panel = SharedBackdrop.anchorFor(hostView, source)
+        if (panel != null) {
+            val shared = SharedBackdrop.get(source, panel, surface.glassUnderlay, asked, if (scale < 1f) scale else 0.5f)
+            canvas.scale(1f / shared.scale, 1f / shared.scale)
+            canvas.drawRenderNode(shared.node)
+            return
+        }
+        GlassStats.lensRecords++
+        surface.glassCapturing = true
+        // 硬件画布上父视图绘制子视图不走 View.draw，glassCapturing 拦不住
+        // 自己；跳过自身、以及跨层级祖先的重入/成环处理都在 BackdropCapture 里
+        try {
+            capture.draw(canvas, source, hostView, surface.glassUnderlay)
+        } finally {
+            surface.glassCapturing = false
+        }
+    }
+
+    fun release() {
+        recorded = false
+        lastSource = null
+        lastUnderlay = null
+        snapshot.clear()
+        node.discardDisplayList()
+        blurNode.discardDisplayList()
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+internal inline fun RenderNode.record(width: Int, height: Int, block: (Canvas) -> Unit) {
+    val canvas = beginRecording(width, height)
+    try {
+        block(canvas)
+    } finally {
+        endRecording()
+    }
+}

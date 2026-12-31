@@ -47,7 +47,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
-            fallbackPaint.color = value
+            updateFallbackPaint()
             invalidateSelf()
         }
 
@@ -97,13 +97,13 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     private var lens: Any? = null  // GlassLensRenderer on API 33+ (Any so this class loads below 33)
     private var params: GlassLensRenderer.LensParams? = null
     private var paramsDirty = true
+    private var paramsDensity = 0f
     private var alpha = 255
 
     private var trackedHost: View? = null
     private val hostLoc = IntArray(2)
-    private val lastHostLoc = IntArray(2)
-    private val sourceLoc = IntArray(2)
-    private val lastSourceLoc = IntArray(2)
+    private val lastPosition = IntArray(6)
+    private val nowPosition = IntArray(6)
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         val h = trackedHost
         if (h != null && tracksPosition && h.isShown) checkMoved(h)
@@ -228,17 +228,16 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     }
 
     private val windowLoc = IntArray(2)
-    private var liveShader: Any? = null   // RuntimeShader (API 33+)
-    private val livePaint = Paint()
+    private var livePainter: Any? = null   // LiveRim.Painter (API 33+)
 
     @androidx.annotation.RequiresApi(33)
     private fun drawLiveRim(canvas: Canvas, h: View): Boolean {
         val rim = backdropUnderlay as? LiveRim ?: return false
         if (!canvas.isHardwareAccelerated) return false
-        val sh = (liveShader as? android.graphics.RuntimeShader) ?: android.graphics.RuntimeShader(LiveRim.AGSL).also { liveShader = it }
+        val painter = (livePainter as? LiveRim.Painter) ?: LiveRim.Painter().also { livePainter = it }
         val b = bounds
         val p = currentParams(b.width(), b.height(), h.resources.displayMetrics.density)
-        return rim.draw(canvas, h, b, p, alpha / 255f, sh, livePaint)
+        return rim.draw(canvas, h, b, p, alpha / 255f, painter)
     }
 
     @androidx.annotation.RequiresApi(33)
@@ -252,9 +251,10 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
 
     private fun currentParams(w: Int, hgt: Int, density: Float): GlassLensRenderer.LensParams {
         val cached = params
-        if (cached != null && !paramsDirty) return cached
+        if (cached != null && !paramsDirty && density == paramsDensity) return cached
         val p = GlassGeometry.lensParams(look, w.toFloat(), hgt.toFloat(), cornerRadius, density)
         params = p
+        paramsDensity = density
         paramsDirty = false
         return p
     }
@@ -286,15 +286,23 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     }
 
     override fun setAlpha(alpha: Int) {
+        if (this.alpha == alpha) return
         this.alpha = alpha
-        fallbackPaint.alpha = alpha
+        updateFallbackPaint()
         invalidateSelf()
+    }
+
+    /** The paint has one alpha: the colour's own times the drawable's. */
+    private fun updateFallbackPaint() {
+        fallbackPaint.color = fallbackColor
+        fallbackPaint.alpha = fallbackPaint.alpha * alpha / 255
     }
 
     override fun getAlpha(): Int = alpha
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
         fallbackPaint.colorFilter = colorFilter
+        invalidateSelf()
     }
 
     @Deprecated("Deprecated in Java")
@@ -315,20 +323,37 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
         lens = null
     }
 
-    private fun rememberPosition(h: View) {
-        h.getLocationOnScreen(lastHostLoc)
+    /**
+     * Where the glass is: over its source, and, for an underlay (which lies still on the screen), on the
+     * screen. The source's own scrolling moves what is behind the glass just as well.
+     */
+    private fun position(h: View, out: IntArray) {
         val source = glassBackdropSource
-        if (source != null) source.getLocationOnScreen(lastSourceLoc) else { lastSourceLoc[0] = 0; lastSourceLoc[1] = 0 }
+        if (source != null) {
+            BackdropCapture.offset(h, source, out)
+            out[2] = source.scrollX
+            out[3] = source.scrollY
+        } else {
+            out.fill(0)
+        }
+        if (backdropUnderlay != null) {
+            h.getLocationOnScreen(hostLoc)
+            out[4] = hostLoc[0]
+            out[5] = hostLoc[1]
+        }
     }
 
+    private fun rememberPosition(h: View) = position(h, lastPosition)
+
     private fun checkMoved(h: View) {
-        h.getLocationOnScreen(hostLoc)
-        val source = glassBackdropSource
-        if (source != null) source.getLocationOnScreen(sourceLoc) else { sourceLoc[0] = 0; sourceLoc[1] = 0 }
-        if (hostLoc[0] != lastHostLoc[0] || hostLoc[1] != lastHostLoc[1] ||
-            sourceLoc[0] != lastSourceLoc[0] || sourceLoc[1] != lastSourceLoc[1]
-        ) {
-            invalidateSelf()
-        }
+        position(h, nowPosition)
+        if (!nowPosition.contentEquals(lastPosition) || viewsChanged(h)) invalidateSelf()
+    }
+
+    /** The source got, lost, showed or hid a view behind the glass. */
+    private fun viewsChanged(h: View): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val source = glassBackdropSource ?: return false
+        return (lens as? GlassLensRenderer)?.sourceChanged(source, h) == true
     }
 }

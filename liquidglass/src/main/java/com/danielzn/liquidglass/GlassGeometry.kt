@@ -6,6 +6,8 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tan
 
@@ -21,11 +23,9 @@ internal object GlassGeometry {
         val hh = max(h / 2f, 1f)
         val r = cornerRadius.coerceIn(0f, min(hw, hh))
         val shortSide = max(min(w, h), 1f)
-        val refPx = REF_DP * density
         // A convex bezel needs room, but not half the control: top and bottom rims stay apart.
-        val bevelCap = if (look.convex) 0.34f else 0.3f
-        val bevel = min(look.bevel, shortSide * bevelCap).coerceAtLeast(2f)
-        val refract = max(0f, min(look.refraction, 0.7f * shortSide * min(1f, shortSide / refPx)))
+        val bevel = bevel(look.bevel, shortSide, if (look.convex) 0.34f else 0.3f)
+        val refract = max(0f, min(look.refraction, refractCap(shortSide, density)))
         return GlassLensRenderer.LensParams(
             blurRadius = (max(look.blurRadius, 0f) * 2f).toInt() / 2f,
             shape1CX = hw, shape1CY = hh, shape1HW = hw, shape1HH = hh,
@@ -38,7 +38,7 @@ internal object GlassGeometry {
             refract = refract,
             falloff = max(look.falloff, 0f),
             outward = look.convex,
-            rimBandMax = min(6f, shortSide * 0.05f).coerceAtLeast(2f),
+            rimBandMax = rimBand(shortSide),
             dispersion = look.dispersion.coerceIn(0f, 0.9f),
             lightX = look.lightX, lightY = look.lightY,
             spec = max(look.specular, 0f),
@@ -54,6 +54,62 @@ internal object GlassGeometry {
             clearVeil = look.clearVeil.coerceIn(0f, 0.5f),
             convex = look.convex
         )
+    }
+
+    /** Widest glow at the lit edge (px). */
+    const val RIM_BAND_PX = 6f
+
+    /** Bevel width of a shape [shortSide] px across: [wanted], but no more than [cap] of it (and at least 2). */
+    fun bevel(wanted: Float, shortSide: Float, cap: Float = 0.3f): Float = min(wanted, shortSide * cap).coerceAtLeast(2f)
+
+    /** The longest bend a shape [shortSide] px across takes; under [REF_DP] it shrinks with the square. */
+    fun refractCap(shortSide: Float, density: Float): Float = 0.7f * shortSide * min(1f, shortSide / (REF_DP * density))
+
+    fun rimBand(shortSide: Float): Float = min(RIM_BAND_PX, shortSide * 0.05f).coerceAtLeast(2f)
+
+    /**
+     * How far, as a share of the refraction, the lens samples towards the inside at depth [t] of the bevel
+     * (0 the edge, 1 its inner end): the inverse power profile for [falloff] > 0, else a square one. The
+     * same formula is in the lens shader.
+     */
+    fun bend(t: Float, falloff: Float): Float {
+        if (falloff <= 0.001f) return (1f - t) * (1f - t)
+        val end = 5f.pow(-falloff)
+        return ((1f + 4f * t).pow(-falloff) - end) / (1f - end)
+    }
+
+    /**
+     * The largest refraction that keeps depth + bend increasing with depth, so that the edge stretches the
+     * picture but never mirrors it: 1 over the slope of [bend] at the edge. [press] (0..1) makes the shader
+     * bend 60 % further.
+     */
+    fun noFoldCap(bevel: Float, falloff: Float, press: Float): Float {
+        val cap = if (falloff > 0.001f) bevel * (1f - 5f.pow(-falloff)) / (4f * falloff) else bevel * 0.5f
+        return cap / (1f + 0.6f * press)
+    }
+
+    /**
+     * Where a view would start without its own [scale] about [pivot], given where it starts now (a whole
+     * pixel, as getLocationOnScreen reports it).
+     */
+    fun unscaledOrigin(origin: Int, scale: Float, pivot: Float): Int =
+        if (scale == 1f) origin else (origin - (1f - scale) * pivot).roundToInt()
+
+    /** Standard deviation of RenderEffect's blur of [radius] px (HWUI's radius to sigma conversion). */
+    fun effectSigma(radius: Float): Float = if (radius > 0f) 0.57735f * radius + 0.5f else 0f
+
+    /**
+     * The radius that, blurring at [scale] and taken in full size pixels, spreads as far as [radius] does at
+     * full size (the conversion's constant half pixel does not scale by itself).
+     */
+    fun scaledBlurRadius(radius: Float, scale: Float): Float =
+        if (scale >= 1f) radius else max((effectSigma(radius) * scale - 0.5f) / 0.57735f, 0f) / scale
+
+    /** The smallest power of two scale at which a blur of [sigma] px is still at least 1.5 pixels wide. */
+    fun blurScale(sigma: Float): Float {
+        var scale = 1f
+        while (scale > 1f / 16f && sigma * scale >= 3f) scale /= 2f
+        return scale
     }
 
     /**
@@ -82,6 +138,26 @@ internal object GlassGeometry {
     fun lensMargin(blurRadius: Float, reach: Float = 0f): Int {
         val need = max(max(blurRadius * 3f, reach + 8f), 32f)
         return (((need.toInt() + 15) / 16) * 16).coerceAtLeast(32)
+    }
+
+    /**
+     * Where samples may go along one axis of a recording [recSize] px long, into [out] (low, high): a pixel
+     * inside the content, which starts at [start] and is [size] long, and inside the recording. Ends inside
+     * the recording are rounded to [quantum] towards the content, so that a slow scroll does not build a new
+     * effect for every pixel. Always low <= high; content too small for that is sampled in its middle.
+     */
+    fun sampleRange(start: Float, size: Float, recSize: Int, out: FloatArray, quantum: Int = 4) {
+        val end = start + size
+        val lo = if (start <= 0f) 1f else ceil((start + 1f) / quantum) * quantum
+        val hi = if (end >= recSize) recSize - 1f else floor((end - 1f) / quantum) * quantum
+        if (lo <= hi) {
+            out[0] = lo
+            out[1] = hi
+        } else {
+            val middle = ((max(start, 0f) + min(end, recSize.toFloat())) / 2f).coerceIn(0f, recSize.toFloat())
+            out[0] = middle
+            out[1] = middle
+        }
     }
 
     /**
@@ -124,5 +200,12 @@ internal object GlassGeometry {
         if (fps <= 0f) return 0L
         val interval = (1000f / fps).toLong()
         return (lastRequestAt + interval - now).coerceAtLeast(0L)
+    }
+
+    /** Delay before a copy is tried again after [failures] tries in a row that gave nothing: 100 ms, doubling up to 2 s. */
+    fun retryDelay(failures: Int, lastRequestAt: Long, now: Long): Long {
+        if (failures <= 0) return 0L
+        val wait = 100L shl (failures - 1).coerceAtMost(5)
+        return (lastRequestAt + wait.coerceAtMost(2000L) - now).coerceAtLeast(0L)
     }
 }
