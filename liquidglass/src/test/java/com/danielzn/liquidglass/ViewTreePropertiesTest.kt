@@ -131,6 +131,19 @@ class ViewTreePropertiesTest {
         }
     }
 
+    /** Controls on a panel share its backdrop: what changes in it far away from one of them concerns that one, too. */
+    @Test
+    fun aControlNoticesWhatChangesAnywhereInTheSharedBackdrop() {
+        val s = Stage(240, 300)
+        val far = s.add(LiquidGlassView(s.activity).apply { backdropSource = s.root }, 10, 10, 100, 60)
+        val panel = s.add(FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f).apply { backdropSource = s.root } }, 10, 40, 200, 240)
+        s.add(LiquidGlassView(s.activity).apply { backdropSource = s.root }, 100, 170, 60, 40, panel)
+        s.shot()
+        far.bringToFront()
+        far.offsetTopAndBottom(20)
+        repeat(3) { s.shot() }
+    }
+
     /** Was: two glass views, the one behind brought to the front and pressed: the process crashed. */
     @Test
     fun noChangeOfTheTreeMakesRecordingsFormACircle() {

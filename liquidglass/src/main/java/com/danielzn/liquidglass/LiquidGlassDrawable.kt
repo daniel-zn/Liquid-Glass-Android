@@ -368,11 +368,10 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     private fun rememberPosition(h: View) = position(h, lastPosition)
 
     private fun changed(h: View): Boolean {
-        if (tracksPosition) {
-            position(h, nowPosition)
-            if (!nowPosition.contentEquals(lastPosition)) return true
-        }
-        return viewsChanged(h)
+        if (viewsChanged(h)) return true
+        if (!tracksPosition) return false
+        position(h, nowPosition)
+        return !nowPosition.contentEquals(lastPosition)
     }
 
     /** The source got, lost, showed or hid a view behind the glass. */

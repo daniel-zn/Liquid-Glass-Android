@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Handler
@@ -286,17 +287,77 @@ class RecordingPropertiesTest {
         }
     }
 
-    /** The source's own background, which the recording refers to by its node, may be replaced by another. */
+    /** The source's own background, which the recording refers to by its node, may come, go and be replaced. */
     @Test
     fun glassFollowsTheSourcesBackground() {
-        for (inside in listOf(false, true)) {
+        for (inside in listOf(false, true)) for (kind in 0..2) {
             val s = Stage()
-            val source = s.add(FrameLayout(s.activity).apply { setBackgroundColor(Color.RED) }, 0, 0, 300, 300)
-            s.add(LiquidGlassView(s.activity).apply { backdropSource = source }, 50, 50, 150, 150, if (inside) source else s.root)
-            s.shot()
-            source.background = ColorDrawable(Color.GREEN)
-            s.shot()
-            assertTrue("inside $inside", Color.green(s.shot()[125, 125]) > 150)
+            val under = s.add(View(s.activity).apply { setBackgroundColor(Color.BLUE) }, 0, 0, 300, 300)
+            val source = s.add(FrameLayout(s.activity), 0, 0, 300, 300)
+            s.add(glassOf(s, kind, if (inside) s.root else source), 50, 50, 150, 150, if (inside) source else s.root)
+            for (color in listOf(Color.RED, Color.GREEN, null, Color.RED, null, Color.GREEN)) {
+                source.background = color?.let { ColorDrawable(it) }
+                s.shot()
+                val seen = s.shot()[125, 125]
+                val shown = color ?: if (inside) Color.BLUE else continue
+                fun main(c: Int) = listOf(Color.red(c), Color.green(c), Color.blue(c)).let { it.indexOf(it.max()) }
+                assertEquals("inside $inside, kind $kind, %08x instead of %08x".format(seen, shown), main(shown), main(seen))
+            }
+            assertTrue(under.isShown)
+            Stage.closeLast()
+        }
+    }
+
+    /**
+     * Glass without any effect is invisible, wherever it is: what it shows is what lies there, at its place. Was
+     * (3476336): shifted by as much as a container on the way was scrolled.
+     */
+    @Test
+    fun glassWithoutEffectIsInvisible() {
+        for (seed in 0 until 40) {
+            val place = Rect()
+            val shots = listOf(false, true).map { withGlass ->
+                val random = Random(seed)
+                val s = Stage()
+                val path = arrayListOf<ViewGroup>(s.root)
+                fun scroll(v: View) { if (random.nextBoolean()) v.scrollTo(random.nextInt(-20, 20), random.nextInt(-20, 20)) }
+                repeat(1 + random.nextInt(4)) {
+                    val to = path.last()
+                    // What lies behind on this level, itself scrolled or moved, and then the container with the glass
+                    repeat(random.nextInt(3)) {
+                        val v = s.add(FrameLayout(s.activity), random.nextInt(60), random.nextInt(60), 200, 220, to)
+                        s.add(Tiles(s.activity, 9 + random.nextInt(9)), 0, 0, 150, 260, v)
+                        scroll(v)
+                        if (random.nextInt(3) == 0) v.translationX = random.nextInt(-30, 30).toFloat()
+                    }
+                    path += s.add(FrameLayout(s.activity), random.nextInt(40), random.nextInt(40), 260, 300, to)
+                    if (random.nextBoolean()) path.last().translationY = random.nextInt(30).toFloat()
+                    scroll(path.last())
+                }
+                val at = List(2) { 20 + random.nextInt(60) }
+                val source = path[random.nextInt(path.size)]
+                val look = GlassLook(blurRadius = 0f, refraction = 0f, dispersion = 0f, specular = 0f, saturation = 100f)
+                if (withGlass) s.add(FrameLayout(s.activity).apply { background = LiquidGlassDrawable(0f, look).apply { backdropSource = source } }, at[0], at[1], 120, 130, path.last())
+                // What a source draws is all that its glass can show
+                if (source !== s.root) s.backdrop.visibility = View.INVISIBLE
+                if (source !== s.root) for (g in path.subList(0, path.indexOf(source))) for (i in 0 until g.childCount) if (g.getChildAt(i) !in path) g.getChildAt(i).visibility = View.INVISIBLE
+                if (withGlass) {
+                    val here = IntArray(2)
+                    val root = IntArray(2)
+                    path.last().getChildAt(path.last().childCount - 1).getLocationOnScreen(here)
+                    s.root.getLocationOnScreen(root)
+                    place.set(0, 0, 120, 130)
+                    place.offset(here[0] - root[0], here[1] - root[1])
+                }
+                s.shot()
+                s.shot()
+            }
+            // But for its outline, where half of a pixel is glass
+            val inner = Rect(place).apply { inset(1, 1) }
+            for (y in 0 until shots[0].height) for (x in 0 until shots[0].width) {
+                if (place.contains(x, y) && !inner.contains(x, y)) continue
+                assertTrue("seed $seed: wrong at $x, $y", shots[0][x, y] == shots[1][x, y])
+            }
         }
     }
 

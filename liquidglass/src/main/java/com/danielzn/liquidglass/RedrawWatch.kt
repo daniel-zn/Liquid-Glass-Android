@@ -51,8 +51,8 @@ internal class RedrawWatch(
 
     override fun onPreDraw(): Boolean {
         val v = view ?: return true
-        val changed = changed(v)  // which notes it, also while the glass is hidden
-        if (!asked && (changed || moved(v)) && v.isShown) {
+        // Hidden glass is made anew when it is back; [changed] first, it notes what is only to be seen now
+        if (!asked && v.isShown && (changed(v) || moved(v))) {
             asked = true
             redraw()
         }

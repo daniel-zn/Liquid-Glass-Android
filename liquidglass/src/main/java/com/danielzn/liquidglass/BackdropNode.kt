@@ -84,8 +84,13 @@ internal class BackdropNode {
         val h = height + 2 * margin
         val sw = ceil(w * scale).toInt().coerceAtLeast(1)
         val sh = ceil(h * scale).toInt().coerceAtLeast(1)
-        area.set(0, 0, (sw / scale).toInt(), (sh / scale).toInt())
-        area.offset(offset[0] - margin, offset[1] - margin)
+        val panel = SharedBackdrop.anchorFor(hostView, source)
+        if (panel != null) {
+            area.set(0, 0, source.width, source.height)  // a change anywhere in it changes what is shared
+        } else {
+            area.set(0, 0, (sw / scale).toInt(), (sh / scale).toInt())
+            area.offset(offset[0] - margin, offset[1] - margin)
+        }
         val views = snapshot.update(source, hostView, area)
         // HWUI empties the nodes of what is not in the picture for a frame (hidden, a selector's other state)
         val there = recorded && node.hasDisplayList() && (scale >= 1f || blurNode.hasDisplayList())
@@ -112,14 +117,14 @@ internal class BackdropNode {
             blurNode.setPosition(0, 0, sw, sh)
             blurNode.record(sw, sh) {
                 it.scale(scale, scale)
-                drawBackdrop(it, hostView, surface, source, margin, scale)
+                drawBackdrop(it, hostView, surface, source, panel, margin, scale)
             }
             node.record(w, h) {
                 it.scale(1f / scale, 1f / scale)
                 it.drawRenderNode(blurNode)
             }
         } else {
-            node.record(w, h) { drawBackdrop(it, hostView, surface, source, margin, scale) }
+            node.record(w, h) { drawBackdrop(it, hostView, surface, source, panel, margin, scale) }
         }
         return true
     }
@@ -142,10 +147,9 @@ internal class BackdropNode {
     private fun blurEffect(radius: Float): RenderEffect? =
         if (radius > 0.01f) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null
 
-    /** The panel's shared backdrop if [hostView] is a control on a glass panel, else a capture of its own. */
-    private fun drawBackdrop(canvas: Canvas, hostView: View, surface: GlassSurface, source: View, margin: Int, scale: Float) {
+    /** The shared backdrop of the [panel] that [hostView] is a control on, else a capture of its own. */
+    private fun drawBackdrop(canvas: Canvas, hostView: View, surface: GlassSurface, source: View, panel: View?, margin: Int, scale: Float) {
         canvas.translate((margin - offset[0]).toFloat(), (margin - offset[1]).toFloat())
-        val panel = SharedBackdrop.anchorFor(hostView, source)
         if (panel != null) {
             val shared = SharedBackdrop.get(source, panel, surface.glassUnderlay, asked, wasStale, if (scale < 1f) scale else 0.5f)
             contents.share(shared.contents)
