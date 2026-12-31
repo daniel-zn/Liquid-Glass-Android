@@ -57,7 +57,7 @@ class GlassPropertiesTest {
         val other = s.add(View(s.activity), 0, 0, 30, 30)
         s.root.removeView(other)
         s.root.addView(other, 1, FrameLayout.LayoutParams(30, 30))
-        repeat(2) { s.shot() }  // new glass is drawn twice, as other glass may have to count it
+        s.shot()
         val random = Random(1)
         repeat(60) { i ->
             val quiet: Pair<String, () -> Unit>? = when (random.nextInt(7)) {

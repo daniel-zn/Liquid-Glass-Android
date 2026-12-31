@@ -21,8 +21,9 @@ follows these references in every frame.
 
 | Invariant | How it is known |
 |---|---|
-| No reference leads back to where it came from; HWUI would follow it until its stack overflows and the process is gone | proved for every tree of up to 6 views (22,882,428 cases; `run.sh` does up to 5), every choice of glass, source and undrawn views, and any history: `view_tree.py`. The real code: tested, V `noChangeOfTheTree…`. **Refuted** in four places before, see below |
-| In no frame is a node reached that the window didn't bring up to date | the same proof. Each of its six rules is needed: without it there is a counterexample of at most 3 views |
+| No reference leads back to where it came from; HWUI would follow it until its stack overflows and the process is gone | proved for every tree of up to 5 views (1,485,546 cases), every choice of glass, source and undrawn views, and any history: `view_tree.py`. The real code: tested, V `noChangeOfTheTree…`. **Refuted** in five places before, see below |
+| In no frame is a node reached that the window didn't bring up to date | the same proof. Each of its seven rules is needed: without it there is a counterexample of at most 3 views |
+| What counts as outside of its parent is exactly what the framework doesn't draw | tested pixel by pixel, V `whatIsLeftOut…`. **Refuted** twice: a view that only touches the edge is drawn, an empty one isn't |
 | A frame goes at most `most²` = 16,384 ways to the same glass, and at most `most` = 128 when nothing changes | proved for every history of 5 panes with `most` up to 3: `paths.cpp`; in general by the argument below. The real code: tested, V `aFrameNeverGoes…`, `newGlassIsCounted…`, `whatMovesFarBehind…`. **Refuted** twice: with 24 overlapping panes there were 2²³; and a window could come to rest before glass in front had counted again |
 | What is shown is what a complete redraw would show | tested, V `whatIsShown…`. **Refuted** in eleven ways, see below |
 | Without a change nothing is recorded, and no frame is drawn | tested, G `recordsOnlyWhen…`, R `glassFollowsEveryChange…`, V `recordingsEnd…`. **Refuted**: with `enableDynamicBackground` 60 frames of 60 were drawn at rest, on every path |
@@ -42,7 +43,7 @@ the ways once more (`paths.cpp` shows 22 for `most` = 4). Two kinds of glass sho
 `ScrollEdgeBlurView` two, a control on a glass panel also that of the panel. For them the limits add up.
 
 **Coming to rest.** Glass counts before a frame, but how much lies behind it is only final once all of that is drawn. So
-a recording that is new or changes a count asks for one more frame, in which the glass in front of it counts again. This ends,
+a recording that changes a count asks for one more frame, in which the glass in front of it counts again. This ends,
 since a count that stays the same asks for nothing (V `recordingsEnd…`; `paths.cpp` needs at most 3 frames for 5 panes).
 The same goes for glass that comes back into its container. Glass in front of it that is asked first counts it one frame
 late, and `most²` doesn't bound that single frame.
@@ -83,6 +84,7 @@ Each is a test now, named after what should hold.
 |---|---|
 | Glass behind another one brought to the front, then pressed: circle, crash | V `noChangeOfTheTree…` |
 | A view outside of its parent isn't drawn, but glass recorded it. When a view moved from there onto that glass: circle, crash | V `whatTheWindowDoesNotDraw…` |
+| A pane moved out of its container was no longer followed, though the container's display list still referred to it: circle, crash. The proof had assumed that such a list holds just what is drawn | V `glassMovedOut…` |
 | Something far from a control on a glass panel came to the front; the panel's shared backdrop kept the old order: circle, crash | V `aControlNotices…` |
 | A drawable whose source is its own host, or lies inside it: "Recording currently in progress", crash | V `glassMayNameItsOwnView…` |
 | Overlapping panes: 24 of them took 3.2 s a frame | R `aFrameIsAffordable…` |
@@ -136,6 +138,8 @@ is tested) and that a `WebView` below glass needs a hardware layer (16afe4d, doc
 - **What is redrawn alone isn't always the same as a whole new picture.** In one of 600 random view trees (seed 7251
   of an earlier search) 49 pixels at a refracted edge differed, one of them by 3 of 255, the others by less. The cause
   is not known.
+- Glass that was moved out of its container isn't counted as a way, though a frame goes there until the container is
+  drawn again.
 - Containers that clip or skip children in drawing code of their own aren't recognised: their children count as drawn.
 - Two windows with glass over each other's content aren't kept from forming a circle.
 - A source in another window that draws itself is followed when that window draws, not before.

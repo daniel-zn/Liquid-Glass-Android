@@ -3,7 +3,9 @@ Can glass recordings refer to each other in a circle? HWUI follows one until its
 
 Checked for every view tree of up to N views, every choice of which of them are glass, every choice of backdrop
 source and every choice of views that the window leaves out (hidden, or outside of their parent), with the rules
-of BackdropCapture for what one glass's recording refers to. In each frame, starting from the window's root:
+of BackdropCapture for what one glass's recording refers to. A view that was only just moved out of its parent may
+still be in the display list of that; every choice of these is checked, too. In each frame, starting from the
+window's root:
 
 - no node is reached that wasn't brought up to date for this frame. The node of a view that the window leaves out
   keeps what it held at some earlier time, which can be anything, also views that have moved since;
@@ -70,14 +72,16 @@ def references(up, kids, holds, glass, left_out, drawn, source, me, rules):
     return [("back", source)] + [("view", c) for c in kids[source] if shown(c)], False
 
 
-def wrong(n, up, kids, holds, glass, sources, left_out, rules):
+def wrong(n, up, kids, holds, glass, sources, left_out, listed, rules):
     drawn = {v for v in range(n) if not left_out.intersection(up[v])}
+    unlisted = left_out - listed
+    fresh = {v for v in range(n) if not unlisted.intersection(up[v])} if "follow what was moved out" in rules else drawn
     kept = set()  # up to date without the window
 
     def below(x):
         kind, v = x
         if kind == "view":
-            return [("back", v)] + [("view", c) for c in kids[v] if c not in left_out]
+            return [("back", v)] + [("view", c) for c in kids[v] if c not in unlisted]
         if v not in glass:
             return []
         refs, own = references(up, kids, holds, glass, left_out, drawn, sources[v], v, rules)
@@ -89,7 +93,7 @@ def wrong(n, up, kids, holds, glass, sources, left_out, rules):
 
     def visit(x):
         state[x] = 1
-        if x[1] not in drawn and x[1] not in kept:
+        if x[1] not in fresh and x[1] not in kept:
             return "old node"
         for y in below(x):
             if state.get(y) == 1:
@@ -115,19 +119,22 @@ def search(rules, n):
                     # Glass that names its own view as its source takes the parent
                     sources = {g: parent[g] if s == g and "not itself" in rules else s for g, s in zip(sorted(glass), chosen)}
                     for left_out in subsets:
-                        count += 1
-                        what = wrong(size, up, kids, holds, glass, sources, left_out, rules)
-                        if what:
-                            return count, (what, parent, sources, set(left_out))
+                        for r in range(len(left_out) + 1):
+                            for listed in itertools.combinations(sorted(left_out), r):
+                                count += 1
+                                what = wrong(size, up, kids, holds, glass, sources, left_out, set(listed), rules)
+                                if what:
+                                    return count, (what, parent, sources, set(left_out), set(listed))
     return count, None
 
 
-RULES = {"behind only", "plain when in front", "plain when not drawn", "only what is drawn", "no glass background", "not itself"}
+RULES = {"behind only", "plain when in front", "plain when not drawn", "only what is drawn", "no glass background", "not itself",
+         "follow what was moved out"}
 count, found = search(RULES, N)
 print("REFUTED" if found else "proved ", f"no circle and no old node in any frame, in all {count} cases of up to {N} views", found or "")
 failed = found is not None
 for rule in sorted(RULES):
     count, found = search(RULES - {rule}, N)
-    print("refuted" if found else "UNEXPECTED", f"without '{rule}':", "{}; parents {}, glass and its source {}, left out {}".format(*found) if found else "nothing went wrong")
+    print("refuted" if found else "UNEXPECTED", f"without '{rule}':", "{}; parents {}, glass and its source {}, left out {}, of these still listed {}".format(*found) if found else "nothing went wrong")
     failed |= found is None
 sys.exit(failed)

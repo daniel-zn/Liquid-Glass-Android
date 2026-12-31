@@ -62,8 +62,9 @@ internal class RedrawWatch(
             }
             isDrawn = drawn
         }
-        // Hidden glass is made anew when it is back; [changed] in any case, it notes what is only to be seen now
-        if (drawn && (changed(v) || moved(v)) && !asked) {
+        // Hidden glass is made anew when it is back. What was moved out of its container isn't, and the container's
+        // display list may still refer to it. [changed] in any case, it notes what is only to be seen now
+        if (v.isShown && (changed(v) || moved(v)) && !asked) {
             asked = true
             redraw()
         }

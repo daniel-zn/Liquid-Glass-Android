@@ -87,12 +87,15 @@ internal class BackdropCapture {
             }
         }
 
-        /** Whether the framework doesn't draw [child], visible as it may be, because it lies outside of [parent]. */
+        /**
+         * Whether the framework doesn't draw [child], visible as it may be, because it lies outside of [parent]. It
+         * does draw one that only touches the edge: quickReject allows a pixel for antialiasing.
+         */
         fun isLeftOut(parent: ViewGroup, child: View): Boolean {
             val inset = parent.clipToPadding
             return isOutside(
-                parent, child, if (inset) parent.paddingLeft else 0, if (inset) parent.paddingTop else 0,
-                parent.width - if (inset) parent.paddingRight else 0, parent.height - if (inset) parent.paddingBottom else 0
+                parent, child, (if (inset) parent.paddingLeft else 0) - 1, (if (inset) parent.paddingTop else 0) - 1,
+                parent.width + 1 - if (inset) parent.paddingRight else 0, parent.height + 1 - if (inset) parent.paddingBottom else 0
             )
         }
 
@@ -100,7 +103,7 @@ internal class BackdropCapture {
         fun isOutside(parent: ViewGroup, child: View, left: Int, top: Int, right: Int, bottom: Int): Boolean {
             val x = child.left - parent.scrollX
             val y = child.top - parent.scrollY
-            return (x >= right || x + child.width <= left || y >= bottom || y + child.height <= top) &&
+            return (x >= right || x + child.width <= left || y >= bottom || y + child.height <= top || child.width == 0 || child.height == 0) &&
                 parent.clipChildren && child.matrix.isIdentity
         }
 

@@ -138,7 +138,7 @@ internal class BackdropNode {
         if (other != null) contents.refersTo(other)
         contents.made(paths)
         // Glass in front counts before a frame. This is known only now, and might have been the last one for a while
-        if (!there || Contents.counts != counts && contents.isSeen) hostView.postInvalidateOnAnimation()
+        if (Contents.counts != counts && contents.isSeen) hostView.postInvalidateOnAnimation()
     }
 
     /**

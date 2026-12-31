@@ -1,6 +1,8 @@
 package com.danielzn.liquidglass
 
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.RenderNode
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.View
@@ -151,6 +153,55 @@ class ViewTreePropertiesTest {
             far.offsetTopAndBottom(20)
             repeat(3) { s.shot() }
         }
+    }
+
+    /** Was: a view that only touches its parent's edge was taken for one that isn't drawn. */
+    @Test
+    fun whatIsLeftOutIsWhatTheFrameworkLeavesOut() {
+        val s = Stage()
+        var drawn = false
+        val parent = s.add(FrameLayout(s.activity), 0, 0, 100, 80)
+        val child = s.add(object : View(s.activity) { override fun onDraw(canvas: Canvas) { drawn = true } }, 0, 0, 30, 20, parent)
+        s.shot()
+        val node = RenderNode("parent")
+        var left = 0
+        for (padding in 0..1) for (clips in 0..3) for (scroll in listOf(0, 7)) for (moved in listOf(false, true)) for (size in listOf(0, 1, 30)) {
+            parent.setPadding(padding * 5, padding * 6, padding * 7, padding * 8)
+            parent.clipToPadding = clips and 1 == 0
+            parent.clipChildren = clips and 2 == 0
+            parent.scrollX = scroll
+            child.translationX = if (moved) 3f else 0f
+            for (x in (-size - 3..12) + (85..112)) for (y in listOf(-23, -20, 10, 71, 74, 80, 82)) {
+                child.layout(x, y, x + size, y + 20)
+                child.invalidate()
+                drawn = false
+                node.record(100, 80) { it.translate(-scroll.toFloat(), 0f); parent.draw(it) }
+                val what = "$size wide at $x, $y, padding $padding, clips $clips, scroll $scroll, moved $moved"
+                assertEquals(what, !drawn, BackdropCapture.isLeftOut(parent, child))
+                if (!drawn) left++
+            }
+        }
+        assertTrue("$left", left > 500)
+    }
+
+    /** Was: a container's display list still referred to glass that had been moved out of it and wasn't followed there. */
+    @Test
+    fun glassMovedOutOfItsContainerFormsNoCircle() {
+        val s = Stage(240, 300)
+        val source = s.add(FrameLayout(s.activity), 0, 0, 240, 300)
+        val far = s.add(LiquidGlassView(s.activity).apply { backdropSource = source }, 0, 20, 240, 100, source)
+        var fixed = false
+        val box = s.add(object : FrameLayout(s.activity) {
+            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) { if (!fixed) super.onLayout(changed, l, t, r, b) }
+        }, 0, 0, 100, 200, source)
+        val pane = s.add(LiquidGlassView(s.activity).apply { backdropSource = source }, 30, 30, 60, 60, box)
+        repeat(3) { s.shot() }
+        fixed = true
+        pane.offsetLeftAndRight(80)  // still over the other pane
+        repeat(3) { s.shot() }
+        far.bringToFront()
+        repeat(3) { s.shot() }
+        assertTrue(BackdropCapture.isLeftOut(box, pane))
     }
 
     /** Was: two glass views, the one behind brought to the front and pressed: the process crashed. */
