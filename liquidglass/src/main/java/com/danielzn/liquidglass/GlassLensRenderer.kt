@@ -369,17 +369,6 @@ internal class GlassLensRenderer {
     val backdrop = BackdropNode()
     private val renderNode = backdrop.node
 
-    /**
-     * 向外折射用的外层合成节点。RenderEffect 的输出区是节点范围与画布裁剪区的交集，
-     * 带效果的节点直接画到视图画布上会被裁到视图矩形，margin 里录下的内容对着色器
-     * 不可见（RuntimeShader 子输入只保证输出区内可采样）。把它画进一个自带合成层、
-     * 范围等于整个录制区的外层节点：层内裁剪区就是录制区，着色器采得到 margin；
-     * 外层节点再画到视图画布上时才被裁到视图矩形
-     */
-    private val layerNode = RenderNode("LiquidGlassLensLayer").apply {
-        setUseCompositingLayer(true, null)
-    }
-
     private var shader: RuntimeShader? = null
     private var shaderBroken = false
 
@@ -392,21 +381,19 @@ internal class GlassLensRenderer {
     private val sampleY = FloatArray(2)
     private val range = FloatArray(2)
 
-
     /** AGSL 编译失败（个别设备驱动问题）时为 false，调用方应回退旧管线 */
     val isAvailable: Boolean
         get() = !shaderBroken
 
     /** Draws lens glass over the whole of [glassView]; see the general [draw]. */
-    fun <T> draw(canvas: Canvas, glassView: T, params: LensParams, margin: Int): Boolean where T : View, T : GlassSurface =
-        draw(canvas, glassView, glassView, 0, 0, glassView.width, glassView.height, params, margin)
+    fun <T> draw(canvas: Canvas, glassView: T, params: LensParams): Boolean where T : View, T : GlassSurface =
+        draw(canvas, glassView, glassView, 0, 0, glassView.width, glassView.height, params)
 
     /**
      * Draws lens glass for [surface] over the rectangle ([x], [y], [width], [height]) of [hostView]
      * (view-local coordinates; the canvas origin is the view's top-left). [hostView] is hidden from
      * its own backdrop recording.
      *
-     * @param margin 背景录制外扩边距（px，覆盖折射/模糊采样越界）
      * @return 是否成功绘制；false 时调用方应回退
      */
     fun draw(
@@ -417,36 +404,22 @@ internal class GlassLensRenderer {
         y: Int,
         width: Int,
         height: Int,
-        params: LensParams,
-        margin: Int
+        params: LensParams
     ): Boolean {
         if (shaderBroken) return false
         if (!canvas.isHardwareAccelerated) return false
         val source = surface.glassBackdropSource ?: return false
         if (width <= 0 || height <= 0) return false
 
+        val margin = GlassGeometry.lensMargin(params)  // 背景录制外扩边距，覆盖折射/模糊采样越界
         backdrop.locate(hostView, source, x, y)
         if (!updateEffect(params, margin, width, height, source)) return false
-        backdrop.update(hostView, surface, source, width, height, margin, scaleOf(params), params.blurRadius)
+        backdrop.update(hostView, surface, source, width, height, margin, GlassGeometry.scaleOf(params), params.blurRadius)
 
-        val w = width + 2 * margin
-        val h = height + 2 * margin
-        // Outward samples (the convex lip) have to see past the view, and a RuntimeShader only
-        // reads inside its output. Drawing the lens into layerNode makes that output the whole
-        // recording, margin included.
-        if (params.outward && (!layerNode.hasDisplayList() || layerNode.width != w || layerNode.height != h)) {
-            layerNode.setPosition(0, 0, w, h)
-            layerNode.record(w, h) { it.drawRenderNode(renderNode) }
-        }
-        val node = if (params.outward) layerNode else renderNode
-        if (params.outward) renderNode.setPosition(0, 0, w, h)
-        node.setPosition(x - margin, y - margin, x - margin + w, y - margin + h)
-        canvas.drawRenderNode(node)
+        // Outward samples (the convex lip) have to see past the view
+        backdrop.draw(canvas, x, y, if (params.outward) margin else 0)
         return true
     }
-
-    private fun scaleOf(params: LensParams): Float =
-        if (params.backdropScale < 0.99f && params.backdropScale > 0f) params.backdropScale else 1f
 
     /** Builds the effect again if the look, the size or the reach of the samples changed. */
     private fun updateEffect(params: LensParams, margin: Int, width: Int, height: Int, source: View): Boolean {
@@ -542,7 +515,7 @@ internal class GlassLensRenderer {
         sh.setFloatUniform("lip", if (p.convex) GlassGeometry.convexLip(p.refract * (1f + 0.6f * p.press), p.bevel) else p.bevel)
 
         val lens = RenderEffect.createRuntimeShaderEffect(sh, "content")
-        return if (p.blurRadius > 0.01f && scaleOf(p) == 1f) {
+        return if (p.blurRadius > 0.01f && GlassGeometry.scaleOf(p) == 1f) {
             RenderEffect.createChainEffect(
                 lens,
                 RenderEffect.createBlurEffect(p.blurRadius, p.blurRadius, Shader.TileMode.CLAMP)
@@ -554,7 +527,6 @@ internal class GlassLensRenderer {
 
     fun release() {
         backdrop.release()
-        layerNode.discardDisplayList()
         shader = null
         lastParams = null
     }

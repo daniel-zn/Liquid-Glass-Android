@@ -138,11 +138,10 @@ internal class HardwareBackdropBlur {
 
         backdrop.locate(glassView, source, 0, 0)
         backdrop.update(glassView, glassView, source, width, height, 0, scale, GlassGeometry.scaledBlurRadius(blurRadius, scale))
-        backdrop.node.setPosition(0, 0, width, height)
 
         val saveCount = canvas.save()
         canvas.clipPath(clipPath)
-        canvas.drawRenderNode(backdrop.node)
+        backdrop.draw(canvas, 0, 0)
         canvas.restoreToCount(saveCount)
         return true
     }

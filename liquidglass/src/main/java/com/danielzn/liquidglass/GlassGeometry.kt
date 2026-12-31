@@ -162,13 +162,19 @@ internal object GlassGeometry {
     }
 
     /**
-     * Margin recorded around the pane (16 px steps). [reach] is how far an outward lip samples
-     * past the shape; the blur also needs a few of its own radii.
+     * Margin recorded around the pane: what its blur sees past it (three standard deviations), or its lip when it
+     * samples outward ([reach]). In steps of 8 px, so that small changes keep the size of the recording. More would
+     * only be blurred, and other glass drawn in it, for nothing: a small control's margin is most of its pixels.
      */
-    fun lensMargin(blurRadius: Float, reach: Float = 0f): Int {
-        val need = ceil(max(max(blurRadius * 3f, reach + 8f), 32f)).toInt()
-        return (need + 15) / 16 * 16
+    fun lensMargin(p: GlassLensRenderer.LensParams): Int {
+        val scale = scaleOf(p)
+        val blur = if (p.blurRadius > 0.01f) 3f * effectSigma(p.blurRadius * scale) / scale else 0f
+        return (ceil(max(blur, if (p.outward) reach(p) + 8f else 1f)).toInt() + 7) / 8 * 8
     }
+
+    /** The scale that the backdrop is recorded and blurred at. */
+    fun scaleOf(p: GlassLensRenderer.LensParams): Float =
+        if (p.backdropScale < 0.99f && p.backdropScale > 0f) p.backdropScale else 1f
 
     /**
      * Where samples may go along one axis of a recording [recSize] px long, into [out] (low, high): a pixel

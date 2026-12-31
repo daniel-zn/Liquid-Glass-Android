@@ -26,7 +26,7 @@ class ViewTreePropertiesTest {
 
     @Before fun nativeCode() = HostNative.require()
     @After fun close() {
-        Contents.most = 32
+        Contents.most = 128
         Stage.closeLast()
     }
 
@@ -150,7 +150,7 @@ class ViewTreePropertiesTest {
         for (seed in 0 until 40) {
             val random = Random(seed)
             val s = Stage(240, 300)
-            Contents.most = if (seed % 2 == 0) 3 else 32  // little enough for much to be copied
+            Contents.most = if (seed % 2 == 0) 3 else 128  // little enough for much to be copied
             val containers = tree(s, random, sourcesAnywhere = true)
             s.shot()
             repeat(12) {
@@ -166,7 +166,7 @@ class ViewTreePropertiesTest {
         for (seed in 100 until 125) {
             val random = Random(seed)
             val s = Stage(240, 300)
-            Contents.most = if (seed % 2 == 0) 1 else 32  // all of it copied, or none
+            Contents.most = if (seed % 2 == 0) 1 else 128  // all of it copied, or none
             followed = true
             val containers = tree(s, random, sourcesAnywhere = false)
             s.shot()
@@ -225,7 +225,7 @@ class ViewTreePropertiesTest {
         for (seed in 200 until 215) {
             val random = Random(seed)
             val s = Stage(240, 300)
-            Contents.most = if (seed % 2 == 0) 3 else 32  // little enough for much to be copied
+            Contents.most = if (seed % 2 == 0) 3 else 128  // little enough for much to be copied
             val containers = tree(s, random, sourcesAnywhere = true)
             repeat(4) {
                 val what = change(s, random, containers, fades = true)

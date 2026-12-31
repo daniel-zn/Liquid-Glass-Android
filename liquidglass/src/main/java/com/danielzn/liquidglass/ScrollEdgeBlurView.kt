@@ -201,9 +201,8 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
         backdrop.locate(this, source, 0, 0)
         val recorded = backdrop.update(this, surface, source, width, height, 0, scale, GlassGeometry.scaledBlurRadius(radius, scale))
         backdrop.setNodeBlur(if (scale < 1f) 0f else radius)
-        backdrop.node.setPosition(0, 0, width, height)
         val save = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
-        canvas.drawRenderNode(backdrop.node)
+        backdrop.draw(canvas, 0, 0)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), mask)
         canvas.restoreToCount(save)
         return recorded

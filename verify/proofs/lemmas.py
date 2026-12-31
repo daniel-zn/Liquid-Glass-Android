@@ -86,8 +86,8 @@ prove_that("sampleRange: a pixel inside the content, when there is room",
            Implies(low <= high, And(Or(start <= 0, l >= start + 1), Or(end >= ToReal(rec), h <= end - 1))), size >= 0, rec >= 2)
 
 need = Int("need")
-prove_that("lensMargin: a multiple of 16 that is enough, and at most 15 more",
-           And((need + 15) / 16 * 16 % 16 == 0, (need + 15) / 16 * 16 >= need, (need + 15) / 16 * 16 <= need + 15), need >= 0)
+prove_that("lensMargin: a multiple of 8 that is enough, and at most 7 more",
+           And((need + 7) / 8 * 8 % 8 == 0, (need + 7) / 8 * 8 >= need, (need + 7) / 8 * 8 <= need + 7), need >= 0)
 
 sigma, limit = Reals("sigma limit")
 scale = RealVal(1)

@@ -66,14 +66,6 @@ class GlassGeometryTest {
     }
 
     @Test
-    fun marginCoversThreeSigmaInSixteenPixelSteps() {
-        assertEquals(32, GlassGeometry.lensMargin(0f))
-        assertEquals(32, GlassGeometry.lensMargin(10f))
-        assertEquals(80, GlassGeometry.lensMargin(25f))
-        assertEquals(0, GlassGeometry.lensMargin(25f) % 16)
-    }
-
-    @Test
     fun convexLipIsANarrowBezel() {
         val look = GlassLook(bevel = 64f, refraction = 48f, convex = true)
         val p = GlassGeometry.lensParams(look, 400f, 400f, 40f, density)
@@ -122,13 +114,6 @@ class GlassGeometryTest {
         assertTrue(dock!![1] > 600)
         assertEquals(1080, dock[3])
         assertNull(GlassGeometry.layerCrop(1920, 1080, emptyList()))
-    }
-
-    @Test
-    fun marginCoversAnOutwardLip() {
-        assertEquals(32, GlassGeometry.lensMargin(0f, 0f))
-        assertEquals(96, GlassGeometry.lensMargin(0f, 80f))
-        assertEquals(80, GlassGeometry.lensMargin(25f, 0f))
     }
 
     @Test

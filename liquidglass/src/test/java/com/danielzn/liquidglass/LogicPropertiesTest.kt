@@ -84,16 +84,22 @@ class LogicPropertiesTest {
         assertTrue("a step of $step px at the lip's end", step <= 0.105f)
     }
 
+    /**
+     * The margin holds all that the blur or the lip can see, and no more than that: was at least 32 px and up to twice
+     * as much, which is most of the pixels of a small control.
+     */
     @Test
     fun theRecordingReachesAsFarAsTheLensSamples() = forAll {
         val look = GlassLook(
             blurRadius = float(0f, 120f), bevel = float(0f, 100f), refraction = float(0f, 300f),
-            dispersion = float(0f, 1f), convex = nextBoolean()
+            dispersion = float(0f, 1f), convex = nextBoolean(), backdropScale = 1f / (1 shl nextInt(5))
         )
         val p = GlassGeometry.lensParams(look, float(1f, 1500f), float(1f, 1500f), 20f, 3f)
         val reach = GlassGeometry.reach(p)
-        val margin = GlassGeometry.lensMargin(p.blurRadius, reach)
-        assertTrue(margin >= reach + 8f && margin >= 3f * p.blurRadius && margin % 16 == 0)
+        val margin = GlassGeometry.lensMargin(p)
+        val scale = GlassGeometry.scaleOf(p)
+        val seen = maxOf(if (p.blurRadius > 0.01f) 3f * GlassGeometry.effectSigma(p.blurRadius * scale) / scale else 0f, if (p.outward) reach + 8f else 1f)
+        assertTrue("$margin for $seen", margin >= seen && margin < seen + 9f && margin % 8 == 0)
         if (!p.outward) assertEquals(0f, reach, 0f)
         // RimShader and the lens: the outermost channel goes offset * (1 + dispersion * offset / refract)
         else if (p.convex) assertTrue(reach >= GlassGeometry.snellShift(0f, p.refract, p.bevel))

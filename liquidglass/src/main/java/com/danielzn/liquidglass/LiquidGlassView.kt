@@ -1199,7 +1199,7 @@ open class LiquidGlassView @JvmOverloads constructor(
         )
 
         // 向外折射时录制区要盖住折射的最大采样距离（按压时多出的 60% 不算，越界由采样安全区兜底）
-        val ok = renderer.draw(canvas, this, params, GlassGeometry.lensMargin(radius, GlassGeometry.reach(params)))
+        val ok = renderer.draw(canvas, this, params)
 
         if (ok) {
             behind = renderer.backdrop

@@ -34,7 +34,7 @@ interface GlassSurface {
 interface BackdropUnderlay {
     fun drawUnderlay(canvas: Canvas)
 
-    /** Changes whenever what [drawUnderlay] draws changes (a new copy): glass re-records only then. */
+    /** Goes up whenever what [drawUnderlay] draws changes (a new copy): glass re-records only then. */
     val underlayVersion: Int get() = 0
 }
 

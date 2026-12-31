@@ -239,7 +239,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
         if (!renderer.isAvailable) return false
         val b = bounds
         val p = currentParams(b.width(), b.height(), h.resources.displayMetrics.density)
-        return renderer.draw(canvas, h, this, b.left, b.top, b.width(), b.height(), p, GlassGeometry.lensMargin(p.blurRadius, GlassGeometry.reach(p)))
+        return renderer.draw(canvas, h, this, b.left, b.top, b.width(), b.height(), p)
             .also { if (it) behind = renderer.backdrop }
     }
 

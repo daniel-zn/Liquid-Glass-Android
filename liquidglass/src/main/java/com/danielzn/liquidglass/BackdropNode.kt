@@ -25,6 +25,14 @@ internal class BackdropNode {
     /** The backdrop at full size, its origin `margin` pixels outside the glass. The owner sets its effect. */
     val node = RenderNode("LiquidGlassBackdrop")
 
+    /**
+     * What is seen: [node] with its effect. Glass in front of this one shows it, too, each cut off elsewhere, and
+     * HWUI would run the effect again for every one of them; as a layer it is rendered once. Else it is none, which
+     * saves the memory.
+     */
+    private val layer = RenderNode("LiquidGlass")
+    private var layerOutset = -1
+
     /** The backdrop scaled down and blurred there; [node] draws it scaled back up. */
     private val blurNode = RenderNode("LiquidGlassBackdropBlur")
     private var blurRadius = Float.NaN
@@ -34,7 +42,7 @@ internal class BackdropNode {
 
     private val snapshot = SourceSnapshot()
     private val area = Rect()  // what is recorded, in pixels of the source
-    val contents = Contents()
+    val contents = Contents().apply { onSeen = { setLayer() } }
     private var stale = false
     private var wasStale = false  // before the recording under way
     private var recorded = false
@@ -131,6 +139,29 @@ internal class BackdropNode {
         return true
     }
 
+    /**
+     * Draws the glass at [x], [y], as large as it was given to [update]. [outset]: how far around it the effect has to
+     * be able to sample (a RuntimeShader only reads what lies within its output).
+     */
+    fun draw(canvas: Canvas, x: Int, y: Int, outset: Int = 0) {
+        val w = lastWidth + 2 * outset
+        val h = lastHeight + 2 * outset
+        val at = outset - lastMargin
+        node.setPosition(at, at, at + lastWidth + 2 * lastMargin, at + lastHeight + 2 * lastMargin)
+        if (!layer.hasDisplayList() || layer.width != w || layer.height != h || outset != layerOutset) {
+            layerOutset = outset
+            setLayer()
+            layer.setPosition(0, 0, w, h)
+            layer.record(w, h) { it.drawRenderNode(node) }
+        }
+        layer.setPosition(x - outset, y - outset, x - outset + w, y - outset + h)
+        canvas.drawRenderNode(layer)
+    }
+
+    private fun setLayer() {
+        layer.setUseCompositingLayer(layerOutset > 0 || contents.isSeen, null)
+    }
+
     private fun setBlur(radius: Float) {
         if (radius == blurRadius) return
         blurRadius = radius
@@ -177,6 +208,7 @@ internal class BackdropNode {
         snapshot.clear()
         contents.clear()
         stale = false
+        layer.discardDisplayList()
         node.discardDisplayList()
         blurNode.discardDisplayList()
     }

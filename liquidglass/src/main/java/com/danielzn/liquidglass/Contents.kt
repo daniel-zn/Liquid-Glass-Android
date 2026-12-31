@@ -22,8 +22,9 @@ internal class Contents {
     private var pathsThen = 1
 
     /**
-     * How often a frame goes through this recording's glass, itself included: once for every way that leads
-     * there from here. Glass over glass doubles it each time, so 24 overlapping panes took seconds a frame.
+     * How often a frame goes through this recording's glass, itself included: once for every way that leads there
+     * from here. HWUI renders glass only once ([BackdropNode.draw]), but walks to it every time, twice as often with
+     * every pane over all the others: 24 of them took seconds a frame.
      */
     var paths = 1
         private set
@@ -31,6 +32,20 @@ internal class Contents {
     /** There is glass behind this one that wasn't drawn yet: it has to be drawn, too, to [settle] that. */
     var isUnsure = false
         private set
+
+    private var seenBy = 0
+
+    /** Whether other glass shows this one. */
+    val isSeen get() = seenBy > 0
+
+    /** Called when [isSeen] changed. */
+    var onSeen: () -> Unit = {}
+
+    private fun seen(by: Int) {
+        val before = isSeen
+        seenBy += by
+        if (isSeen != before) onSeen()
+    }
 
     /** Whether it has to be made again: something copied is about to be drawn anew, or its glass is [outOfBounds]. */
     fun changed(): Boolean {
@@ -59,10 +74,12 @@ internal class Contents {
         countedAt = counts  // first, so that this ends in any case
         if (collectedAt != glassCame || isUnsure) {
             collectedAt = glassCame
+            for (i in glass.indices) glass[i].seen(-1)
             glass.clear()
             leftOut.clear()
             isUnsure = false
             for (i in views.indices) if (!BackdropCapture.collect(views[i], glass)) isUnsure = true
+            for (i in glass.indices) glass[i].seen(1)
             for (i in without.indices) BackdropCapture.collect(without[i], leftOut)
         }
         paths = own.sumPaths(glass.sumPaths(1))
@@ -87,6 +104,8 @@ internal class Contents {
         muted.clear()
         views.clear()
         without.clear()
+        for (i in own.indices) own[i].seen(-1)
+        for (i in glass.indices) glass[i].seen(-1)
         own.clear()
         glass.clear()
         leftOut.clear()
@@ -118,12 +137,14 @@ internal class Contents {
         views.add(view)
         if (glass == null) return
         this.glass.addAll(glass)
+        for (i in glass.indices) glass[i].seen(1)
         paths = glass.sumPaths(paths)
         pathsThen = paths
     }
 
     fun refersTo(other: Contents) {
         own.add(other)
+        other.seen(1)
         paths += other.pathsNow()
         pathsThen = paths
     }
@@ -144,6 +165,8 @@ internal class Contents {
         without.addAll(other.without)
         own.addAll(other.own)
         glass.addAll(other.glass)
+        for (i in own.indices) own[i].seen(1)
+        for (i in glass.indices) glass[i].seen(1)
         leftOut.addAll(other.leftOut)
         paths = other.paths
         pathsThen = other.pathsThen
@@ -169,8 +192,8 @@ internal class Contents {
     }
 
     companion object {
-        /** The most [paths] by choice. Five panes, each over all the others, are still shown exactly. */
-        @JvmField var most = 32
+        /** The most [paths] by choice. Eight panes, each over all the others, are still shown exactly. */
+        @JvmField var most = 128
 
         private var glassCame = 0
         private var counts = 0
