@@ -26,6 +26,7 @@ follows these references in every frame.
 | A frame goes at most `most²` = 16,384 ways to the same glass, and at most `most` = 128 when nothing changes | proved for every history of 5 panes with `most` up to 3: `paths.cpp`; in general by the argument below. The real code: tested, V `aFrameNeverGoes…`. **Refuted**: with 24 overlapping panes there were 2²³ |
 | What is shown is what a complete redraw would show | tested, V `whatIsShown…`. **Refuted** in nine ways, see below |
 | Without a change nothing is recorded, and no frame is drawn | tested, G `recordsOnlyWhen…`, R `glassFollowsEveryChange…`, V `recordingsEnd…`. **Refuted**: with `enableDynamicBackground` 60 frames of 60 were drawn at rest, on every path |
+| Glass that other glass shows is a layer, so its effect runs once a frame; glass that nothing shows is none, as that takes memory | tested, R `glassIsALayer…`. Views with a translation count as being everywhere, as they do when the framework draws. **Refuted** before: the effect ran again for every pane in front that cut the glass off elsewhere |
 | Glass without effect is invisible, however its containers are scrolled and moved | tested, R `glassWithoutEffectIsInvisible` |
 | A copy looks as the framework would have drawn it | tested, R `aCopyLooksLikeTheOriginal` |
 
@@ -79,6 +80,7 @@ Each is a test now, named after what should hold.
 | Something far from a control on a glass panel came to the front; the panel's shared backdrop kept the old order: circle, crash | V `aControlNotices…` |
 | A drawable whose source is its own host, or lies inside it: "Recording currently in progress", crash | V `glassMayNameItsOwnView…` |
 | Overlapping panes: 24 of them took 3.2 s a frame | R `aFrameIsAffordable…` |
+| Twelve blurred panes over each other: every blur ran again for each pane in front of it | R `glassIsALayer…` |
 | Panes added one by one inside of recorded containers: the same | R `glassThatComesLater…` |
 | Rows scrolled under a bar stayed invisible in it | R `glassShowsWhatEntersItsArea` |
 | Glass that was hidden for one frame, or in a selector's other state, came back empty: HWUI empties such nodes | R `glassLooksTheSame…` |
@@ -120,6 +122,9 @@ is tested) and that a `WebView` below glass needs a hardware layer (16afe4d, doc
 - **The dependency in README.md and llms.txt is another library.** `com.github.QWEA0:liquidglass` is the project this
   one was forked from, with the package `com.example.liquidglass`. The code here is in `com.danielzn.liquidglass`, so
   the snippets don't compile against that dependency. This needs a release of this repository.
+- **What is redrawn alone isn't always the same as a whole new picture.** In one of 600 random view trees (seed 7251
+  of an earlier search) 49 pixels at a refracted edge differed, one of them by 3 of 255, the others by less. The cause
+  is not known.
 - Containers that clip or skip children in drawing code of their own aren't recognised: their children count as drawn.
 - Two windows with glass over each other's content aren't kept from forming a circle.
 - A source in another window that draws itself is followed when that window draws, not before.

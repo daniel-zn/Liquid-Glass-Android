@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.RenderNode
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Handler
@@ -24,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import kotlin.random.Random
 
 /** What backdrop recordings refer to, what they copy, and what that costs. "Was:" names a fixed bug. */
@@ -73,6 +75,53 @@ class RecordingPropertiesTest {
             assertTrue("$kind: $paths", paths.all { it <= 2 * Contents.most })
             assertEquals("$kind: and then it rests", 0, records { s.shot(); s.shot() })
         }
+    }
+
+    /**
+     * Was: HWUI ran the lens or blur of a pane again for every pane in front that cuts it off elsewhere. As a layer it
+     * is rendered once. Glass that nothing shows has none, unless it samples outward: a layer takes memory. (Hidden
+     * glass still counts, and views with a translation count as being everywhere, as they do for the framework.)
+     */
+    @Test
+    fun glassIsALayerWhileOtherGlassShowsIt() {
+        var alone = 0
+        for (seed in 0 until 12) {
+            val random = Random(seed)
+            val s = Stage(300, 300)
+            val panes = MutableList(7) {
+                s.add(glassOf(s, random.nextInt(3), s.root), random.nextInt(240), random.nextInt(240), 20 + random.nextInt(60), 20 + random.nextInt(60))
+                    .also { if (it is LiquidGlassView && random.nextInt(4) == 0) it.refractionOutward = true }
+            }
+            repeat(8) { step ->
+                when (random.nextInt(4)) {
+                    0 -> panes[random.nextInt(panes.size)].apply { translationX = random.nextInt(-60, 60).toFloat() }
+                    3 -> panes[random.nextInt(panes.size)].apply {
+                        layoutParams = (layoutParams as FrameLayout.LayoutParams).apply { leftMargin = random.nextInt(240); topMargin = random.nextInt(240) }
+                    }
+                    1 -> panes[random.nextInt(panes.size)].apply { visibility = if (isShown) View.GONE else View.VISIBLE }
+                    else -> if (panes.size > 2) s.root.removeView(panes.removeAt(random.nextInt(panes.size)))
+                }
+                repeat(4) { s.shot() }
+                panes.forEachIndexed { i, pane ->
+                    if (!pane.isShown) return@forEachIndexed
+                    val at = Rect().also { pane.getHitRect(it) }
+                    val surface = if (pane is LiquidGlassView) pane else pane.background
+                    val backdrop = ReflectionHelpers.getField<BackdropNode>(surface, "behind")
+                    val isLayer = ReflectionHelpers.getField<RenderNode>(backdrop, "layer").useCompositingLayer
+                    val samplesOutward = pane is LiquidGlassView && pane.refractionOutward && pane.debugApiLevelCap > 32
+                    fun isNear(by: Int, hidden: Boolean) = panes.drop(i + 1).any { front -> (hidden || front.isShown) &&
+                        Rect().also { front.getHitRect(it); it.inset(-by, -by) }.let { Rect.intersects(it, at) }
+                    }
+                    val what = "seed $seed step $step pane $i of ${panes.map { it.isShown }}"
+                    if (samplesOutward || isNear(0, hidden = false)) assertTrue("$what: a layer", isLayer)
+                    else if (pane.matrix.isIdentity && !isNear(100, hidden = true)) {
+                        assertTrue("$what: no layer", !isLayer)
+                        alone++
+                    }
+                }
+            }
+        }
+        assertTrue("$alone", alone > 25)
     }
 
     /** The same, however the glass gets there: behind what is already recorded, one by one or all at once. */

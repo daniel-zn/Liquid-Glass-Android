@@ -479,8 +479,9 @@ invariants the code relies on (`verify/INVARIANTS.md`); `verify/run.sh` runs wha
 ### 📊 Performance
 
 - **GPU Lens Pipeline (API 33+)**: single-pass AGSL via RenderEffect — zero bitmap allocation, zero readback; ~0.06 ms CPU record cost per frame, steady 60 fps measured on device
-- **Nothing changed, nothing done**: the backdrop is recorded again only when what is behind the glass changed; presses and moving light only change the effect on it
-- **Small blurs**: a blur runs at the smallest scale that doesn't show (a 12 px radius: 1/16 of the pixels, 40 px: 1/64)
+- **Nothing changed, nothing done**: a window at rest draws no frames. The backdrop is recorded again only when what is behind the glass changed; presses and moving light only change the effect on it
+- **Glass over glass**: every pane is rendered once a frame, however many others show it, so a frame grows in proportion to the panes (it used to double with each one)
+- **CPU pipeline (below API 31)**: about 33 ARM64 instructions a pixel for blur and aberration at the default settings, 12 at the largest blur (it was 209); a backdrop that didn't change isn't processed again
 
 ### 🔧 Requirements
 
@@ -940,7 +941,9 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
 ### 📊 性能
 
 - **GPU 透镜管线（API 33+）**：单 pass AGSL + RenderEffect——零 Bitmap 分配、零像素回读；真机实测每帧 CPU 录制开销约 0.06ms，稳定 60fps
-- **没变就不做**：只有玻璃背后的内容变化时才重录背景，按压和移动的光源只改它上面的效果
+- **没变就不做**：静止的窗口不绘制任何帧。只有玻璃背后的内容变化时才重录背景，按压和移动的光源只改它上面的效果
+- **玻璃叠玻璃**：每块玻璃每帧只渲染一次，不管有多少块玻璃透出它，所以每帧耗时与玻璃数量成正比（以前每多一块就翻倍）
+- **CPU 管线（API 31 以下）**：默认设置下模糊加色差约每像素 33 条 ARM64 指令，最大模糊时 12 条（以前是 209 条）；背景没变就不再处理
 - **小尺寸模糊**：在看不出差别的最小分辨率上模糊（半径 12 px 只处理 1/16 的像素，40 px 只处理 1/64）
 
 ### 🔧 要求
