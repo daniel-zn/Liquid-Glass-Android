@@ -21,7 +21,7 @@ follows these references in every frame.
 
 | Invariant | How it is known |
 |---|---|
-| No reference leads back to where it came from; HWUI would follow it until its stack overflows and the process is gone | proved for every tree of up to 5 views (1,485,546 cases), every choice of glass, source and undrawn views, and any history: `view_tree.py`. The real code: tested, V `noChangeOfTheTree…`. **Refuted** in five places before, see below |
+| No reference leads back to where it came from; HWUI would follow it until its stack overflows and the process is gone | proved for every tree of up to 6 views (173,007,582 cases; `run.sh` does up to 5), every choice of glass, source and undrawn views, and any history: `view_tree.py`. The real code: tested, V `noChangeOfTheTree…`. **Refuted** in five places before, see below |
 | In no frame is a node reached that the window didn't bring up to date | the same proof. Each of its seven rules is needed: without it there is a counterexample of at most 3 views |
 | What counts as outside of its parent is exactly what the framework doesn't draw | tested pixel by pixel, V `whatIsLeftOut…`. **Refuted** twice: a view that only touches the edge is drawn, an empty one isn't |
 | A frame goes at most `most²` = 16,384 ways to the same glass, and at most `most` = 128 when nothing changes | proved for every history of 5 panes with `most` up to 3: `paths.cpp`; in general by the argument below. The real code: tested, V `aFrameNeverGoes…`, `newGlassIsCounted…`, `whatMovesFarBehind…`. **Refuted** twice: with 24 overlapping panes there were 2²³; and a window could come to rest before glass in front had counted again |
