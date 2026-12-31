@@ -115,6 +115,9 @@ internal object GlassGeometry {
      */
     fun recordScale(sigma: Float): Float = halved(sigma, 12f)
 
+    /** A corner radius that can be drawn: infinity is a capsule like any other huge one, NaN and negatives are square. */
+    fun radius(r: Float): Float = if (r.isNaN()) 0f else r.coerceIn(0f, 1e5f)
+
     private fun halved(sigma: Float, limit: Float): Float {
         var scale = 1f
         while (scale > 1f / 16f && sigma * scale >= limit) scale /= 2f

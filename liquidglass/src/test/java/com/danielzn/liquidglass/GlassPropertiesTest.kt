@@ -467,7 +467,7 @@ class GlassPropertiesTest {
     /** Was: white came out as 183, 163 or 154 depending on the blur, and see-through. */
     @Test
     fun anEvenBackdropStaysAsItIs() {
-        for (cap in listOf(30)) for (blur in listOf(0f, 0.1f, 0.5f, 1f)) for (color in listOf(-1, 0xFF808080.toInt(), Color.BLACK)) {
+        for (cap in listOf(30, 31, 33)) for (blur in listOf(0f, 0.1f, 0.5f, 1f)) for (color in listOf(-1, 0xFF808080.toInt(), Color.BLACK)) {
             val s = Stage()
             s.backdrop.visibility = View.INVISIBLE
             s.root.setBackgroundColor(color)
@@ -476,9 +476,9 @@ class GlassPropertiesTest {
                 material = GlassMaterial.CLEAR; glassTint = 0; blurAmount = blur; enableShadow = false
             }, 60, 80, 160, 100)
             val p = s.shot()
-            // GlassMaterial.CLEAR's own white over it
+            // GlassMaterial.CLEAR: a little white over it, then dimmed, on every pipeline
             val white = (GlassMaterial.CLEAR.baseTint ushr 24) / 255f
-            val want = ((color and 255) * (1f - white) + 255f * white)
+            val want = ((color and 255) * (1f - white) + 255f * white) * (1f - GlassMaterial.CLEAR.dimAmount)
             for (y in 100 until 160 step 5) for (x in 100 until 180 step 5) for (c in 0..16 step 8) {
                 assertEquals("cap $cap blur $blur over ${Integer.toHexString(color)}", want, (p[x, y] shr c and 255).toFloat(), 1.5f)
             }

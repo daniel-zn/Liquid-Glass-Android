@@ -60,7 +60,7 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
     /** 最大模糊半径（px，靠边缘处的模糊强度） */
     var maxBlurRadius = 40f
         set(value) {
-            val clamped = value.coerceIn(0f, 100f)
+            val clamped = if (value.isNaN()) 0f else value.coerceIn(0f, 100f)
             if (field != clamped) {
                 field = clamped
                 invalidate()

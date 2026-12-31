@@ -102,7 +102,7 @@ open class LiquidGlassView @JvmOverloads constructor(
 
     var saturation = 140f
         set(value) {
-            if (field != value) {
+            if (field != value && value.isFinite()) {
                 field = value
                 // 饱和度在最终绘制时通过 colorFilter 应用，无需重新走模糊管线
                 updateSaturationFilter()
@@ -111,6 +111,9 @@ open class LiquidGlassView @JvmOverloads constructor(
         }
 
     var elasticity = 0.15f             // 弹性系数
+        set(value) {
+            if (value.isFinite()) field = value
+        }
 
     /** 点击/按压效果开关（按压缩放 + 拖拽弹性拉伸 + 透镜按压形变） */
     var enablePressEffect = true
@@ -122,7 +125,7 @@ open class LiquidGlassView @JvmOverloads constructor(
      */
     var pressScale = 0.95f
         set(value) {
-            field = value.coerceIn(0.5f, 1.5f)
+            if (!value.isNaN()) field = value.coerceIn(0.5f, 1.5f)
         }
 
     private var cornerTL = 999f
@@ -134,16 +137,8 @@ open class LiquidGlassView @JvmOverloads constructor(
     // 逐角设置见 cornerRadiusTopLeft 等 / setCornerRadii
     var cornerRadius = 999f
         set(value) {
-            val changed = field != value ||
-                cornerTL != value || cornerTR != value || cornerBR != value || cornerBL != value
-            field = value
-            if (changed) {
-                cornerTL = value
-                cornerTR = value
-                cornerBR = value
-                cornerBL = value
-                onCornersChanged()
-            }
+            field = GlassGeometry.radius(value)
+            setCornerRadii(field, field, field, field)
         }
 
     /** 逐角圆角（px）。M3 分组列表这类"首行只圆上角、末行只圆下角"的形状靠它 */
@@ -167,10 +162,10 @@ open class LiquidGlassView @JvmOverloads constructor(
      * 之后再设 [cornerRadius] 会把四个角重新统一。
      */
     fun setCornerRadii(topLeft: Float, topRight: Float, bottomRight: Float, bottomLeft: Float) {
-        val tl = topLeft.coerceAtLeast(0f)
-        val tr = topRight.coerceAtLeast(0f)
-        val br = bottomRight.coerceAtLeast(0f)
-        val bl = bottomLeft.coerceAtLeast(0f)
+        val tl = GlassGeometry.radius(topLeft)
+        val tr = GlassGeometry.radius(topRight)
+        val br = GlassGeometry.radius(bottomRight)
+        val bl = GlassGeometry.radius(bottomLeft)
         if (tl == cornerTL && tr == cornerTR && br == cornerBR && bl == cornerBL) return
         cornerTL = tl
         cornerTR = tr
@@ -1182,7 +1177,7 @@ open class LiquidGlassView @JvmOverloads constructor(
     }
 
     /**
-     * 回退管线（旧 GPU / CPU）的染色：自适应 / 材质染色，再叠本体染色
+     * 回退管线（旧 GPU / CPU）的染色：自适应 / 材质染色、压暗层、本体染色，顺序与透镜着色器一致
      *
      * 透镜着色器里的"吸收 + 散射"这里用同色平涂近似：色相与强度一致，
      * 暗部层次会比透镜管线平一些。
@@ -1203,6 +1198,7 @@ open class LiquidGlassView @JvmOverloads constructor(
         } else {
             fill(canvas, currentTintColor())
         }
+        fill(canvas, Color.argb((material.dimAmount * 255f).roundToInt(), 0, 0, 0))
         fill(canvas, effectiveGlassTint)
     }
 
@@ -1719,6 +1715,9 @@ private class Redraws<T>(private var value: T, private val fix: (T) -> T) {
 }
 
 private fun <T> redraws(initial: T) = Redraws(initial) { it }
+
+/** Any number; what isn't one (NaN, infinity) becomes [initial]. */
+private fun redraws(initial: Float) = Redraws(initial) { if (it.isFinite()) it else initial }
 
 /** Clamped to [lo]..[hi]; NaN, which no comparison would catch, becomes [initial]. */
 private fun redraws(initial: Float, lo: Float, hi: Float) =

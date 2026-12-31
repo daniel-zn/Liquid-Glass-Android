@@ -34,10 +34,11 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     private val look = look.copy()
 
     /** Corner radius (px); anything over half the short side is a capsule. */
-    var cornerRadius: Float = cornerRadius
+    var cornerRadius: Float = GlassGeometry.radius(cornerRadius)
         set(value) {
-            if (field == value) return
-            field = value
+            val radius = GlassGeometry.radius(value)
+            if (field == radius) return
+            field = radius
             paramsDirty = true
             invalidateSelf()
         }

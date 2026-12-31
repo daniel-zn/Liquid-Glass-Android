@@ -13,12 +13,18 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.util.ReflectionHelpers
 import java.time.Duration
 
 /** An activity with a colourful backdrop, and what a window on it really shows (drawn by HWUI). One at a time. */
 internal class Stage(val width: Int = 320, val height: Int = 420) {
-    init { current?.close() }
+    init {
+        current?.close()
+        // One frame every 16 ms, not one after the other without any time between them
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
 
     val controller = Robolectric.buildActivity(Activity::class.java).also {
         it.get().setTheme(android.R.style.Theme_Black_NoTitleBar_Fullscreen)
