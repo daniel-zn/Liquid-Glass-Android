@@ -29,11 +29,13 @@ check("the release workflow uses the library's NDK and CMake",
       f'ndk;{re.search(r"ndkVersion = .([0-9.]+)", library)[1]}"' in workflow
       and f'cmake;{re.search(r"version = .(3[0-9.]+)", library)[1]}"' in workflow)
 
-version = re.search(r'version = "(2[0-9.]+)"', library)[1]
+version = re.search(r'artifactId = "liquidglass"\s+version = "([0-9.]+)"', library)[1]
 check("library, app and docs name one version",
       [v for v in re.findall(r'versionName = "([^"]+)"', app) + re.findall(r"com\.github\.[\w-]+:[\w-]+:v([0-9.]+[0-9])", docs) if v != version])
-check("docs give one group to depend on (2d6f78c)",
-      sorted(set(re.findall(r'implementation\("([^:"]+):liquidglass:', docs)))[1:])
+address = re.search(r'groupId = "([^"]+)"', library)[1] + ":Liquid-Glass-Android"
+named = [re.findall(r'implementation\("(com\.github\.[^:"]+:[^:"]+):', text) for text in (library, workflow, docs)]
+check("docs, build file and releases name this repository to depend on (2d6f78c)",
+      ["none given"] * (not all(named)) + sorted({a for found in named for a in found} - {address}))
 check("pictures in the docs exist, with / (2caa072)",
       [p for p in re.findall(r'(?:src="|\]\()(assets[^")]+)', docs) if "\\" in p or not (root / p).exists()])
 

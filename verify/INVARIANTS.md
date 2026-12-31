@@ -126,15 +126,13 @@ Each is a test now, named after what should hold.
 | f15903b, f859ee4, 3024a97, 5c8fb69, 11a385e (#9), 3e9b38b (#17) widgets | W `aPressScales…`, `theDialogIsNarrow…`, `everyPublicWidget…`, `theToast…` |
 | a8ff465 demo overlay below the status bar | `DemoPropertiesTest` |
 | 4f917af, 07f4922, 42e6bd7, 2d6f78c, 2caa072, a380d7a, ed8e871 build, docs, texts, 16 KB pages | `config.py` |
+| The docs named the upstream project to depend on, whose package is another one: none of their examples compiled | `config.py` |
 
 Without a test, as they need a device: handing the EGL context and the decoder over to a new clip (7d3a131; its timing
 is tested) and that a `WebView` below glass needs a hardware layer (16afe4d, documentation).
 
 ## Known not to hold
 
-- **The dependency in README.md and llms.txt is another library.** `com.github.QWEA0:liquidglass` is the project this
-  one was forked from, with the package `com.example.liquidglass`. The code here is in `com.danielzn.liquidglass`, so
-  the snippets don't compile against that dependency. This needs a release of this repository.
 - **What is redrawn alone isn't always the same as a whole new picture.** In one of 600 random view trees (seed 7251
   of an earlier search) 49 pixels at a refracted edge differed, one of them by 3 of 255, the others by less. The cause
   is not known.

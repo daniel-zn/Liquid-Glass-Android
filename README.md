@@ -16,7 +16,7 @@ Drop it into the View hierarchy you already have. **No Compose migration require
 一个普通 `View`，直接放进你现有的 View 层级，**不需要迁移到 Compose**。
 
 [![Download demo APK](https://img.shields.io/badge/Demo%20APK-download-success?logo=android&logoColor=white)](https://github.com/QWEA0/Liquid-Glass-Android/releases/latest)
-[![JitPack](https://jitpack.io/v/QWEA0/Liquid-Glass-Android.svg)](https://jitpack.io/#QWEA0/Liquid-Glass-Android)
+[![JitPack](https://jitpack.io/v/daniel-zn/Liquid-Glass-Android.svg)](https://jitpack.io/#daniel-zn/Liquid-Glass-Android)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%20View-green.svg)](https://developer.android.com)
 [![API](https://img.shields.io/badge/API-24%2B-brightgreen.svg)](https://android-arsenal.com/api?level=24)
@@ -148,11 +148,28 @@ Add the dependency:
 
 ```kotlin
 dependencies {
-    implementation("com.github.QWEA0:liquidglass:v2.0.11")
+    implementation("com.github.daniel-zn:Liquid-Glass-Android:main-SNAPSHOT")
 }
 ```
 
+`main-SNAPSHOT` is the latest commit on `main`; put a commit's hash there to stay on one version.
+
 The library ships as the `:liquidglass` module (AAR with prebuilt native `.so` for arm64-v8a / armeabi-v7a); the `:app` module in this repo is the demo.
+
+### ⬆️ Upgrading from 2.x
+
+The CPU pipeline was rewritten, and its internals are no longer public:
+
+- **Gone:** `AdvancedFastBlur`, `AsyncRenderer`, `BitmapPool`, `ChromaticAberrationEffect`,
+  `ChromaticDispersionEffect`, `DispersionMapGenerator`, `DisplacementMapGenerator`, `EnhancedBlurEffect`,
+  `NativeChromaticAberration`, `NativeChromaticDispersion`, `Vec2`. `LiquidGlassView` and `LiquidGlassDrawable`
+  do all of this themselves. `NativeGauss` has one `blur` left in place of its seven.
+- **Delete these calls, they have no replacement:** `EdgeHighlightEffect.cleanup()`,
+  `LiquidGlassView.chromaticAberrationMode`, `LiquidGlassView.aberrationUseBilinearInterpolation`,
+  `STALL_MS` of `DecodedVideoBackdrop`.
+- **Looks different:** below API 33 `CLEAR` glass dims its backdrop by 16 %, as it does above, and the blur of
+  API 31–32 shows the material's tint.
+- **Draws less:** glass follows views that move or change behind it by itself, and a window at rest draws no frames.
 
 ### 🚀 Quick Start
 
@@ -445,11 +462,10 @@ On a 2024-class device the AGSL pipeline runs the lens in well under 1 ms per fr
 (the demo app's overlay reports live `FrameStats`). The CPU pipeline (below API 31) is heavier, but only
 runs when something behind the glass changed; lower `globalDownsampleFactor` if you need headroom.
 
-**Why is the artifact `com.github.QWEA0:liquidglass`?**
-The `:liquidglass` module publishes under the group `com.github.QWEA0`, so that is the
-coordinate JitPack serves. JitPack also aliases the same AAR as
-`com.github.QWEA0:Liquid-Glass-Android:v2.0.11` — either resolves to the library. The
-multi-module form `com.github.QWEA0.Liquid-Glass-Android:liquidglass` does **not** exist.
+**Why not `com.github.QWEA0:liquidglass`?**
+That is the upstream project. Its classes are in `com.example.liquidglass`, those here in
+`com.danielzn.liquidglass`, so the examples in this README don't compile against it. JitPack builds this
+repository as `com.github.daniel-zn:Liquid-Glass-Android`.
 
 ### 🏗️ Architecture
 
@@ -629,11 +645,26 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.github.QWEA0:liquidglass:v2.0.11")
+    implementation("com.github.daniel-zn:Liquid-Glass-Android:main-SNAPSHOT")
 }
 ```
 
+`main-SNAPSHOT` 指 `main` 分支的最新提交；要固定版本，换成某个提交的哈希。
+
 库以 `:liquidglass` 模块发布（AAR，内含 arm64-v8a / armeabi-v7a 预编译 `.so`）；仓库中的 `:app` 为演示工程。
+
+### ⬆️ 从 2.x 升级
+
+CPU 管线已重写，其内部实现不再公开：
+
+- **已移除：** `AdvancedFastBlur`、`AsyncRenderer`、`BitmapPool`、`ChromaticAberrationEffect`、
+  `ChromaticDispersionEffect`、`DispersionMapGenerator`、`DisplacementMapGenerator`、`EnhancedBlurEffect`、
+  `NativeChromaticAberration`、`NativeChromaticDispersion`、`Vec2`。这些工作由 `LiquidGlassView` 和
+  `LiquidGlassDrawable` 自行完成。`NativeGauss` 原有的七个模糊函数合并为一个 `blur`。
+- **直接删掉即可，没有替代：** `EdgeHighlightEffect.cleanup()`、`LiquidGlassView.chromaticAberrationMode`、
+  `LiquidGlassView.aberrationUseBilinearInterpolation`、`DecodedVideoBackdrop` 的 `STALL_MS`。
+- **外观变化：** API 33 以下 `CLEAR` 玻璃会把背景压暗 16 %（与 33+ 一致）；API 31–32 的模糊路径会显示材质着色。
+- **绘制更少：** 玻璃会自动跟随背后移动或变化的视图；窗口静止时不绘制任何帧。
 
 ### 🚀 快速开始
 
@@ -908,10 +939,9 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
 （demo app 的悬浮窗会实时显示 `FrameStats`）。CPU 管线（API 31 以下）更重一些，
 但只在玻璃背后的画面变化时才计算；需要余量时调低 `globalDownsampleFactor`。
 
-**为什么依赖坐标是 `com.github.QWEA0:liquidglass`？**
-`:liquidglass` 模块以 `com.github.QWEA0` 为 group 发布，JitPack 对外提供的就是这个坐标。
-同一个 AAR 还有一份别名 `com.github.QWEA0:Liquid-Glass-Android:v2.0.11`，两者等价。
-多模块写法 `com.github.QWEA0.Liquid-Glass-Android:liquidglass` **不存在**。
+**为什么不是 `com.github.QWEA0:liquidglass`？**
+那是上游项目，包名是 `com.example.liquidglass`；这里的包名是 `com.danielzn.liquidglass`，
+本文的示例无法用它编译。JitPack 上本仓库的坐标是 `com.github.daniel-zn:Liquid-Glass-Android`。
 
 ### 🏗️ 架构
 

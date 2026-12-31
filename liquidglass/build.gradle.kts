@@ -93,7 +93,7 @@ dependencies {
 // JitPack 发布配置：
 // 使用方式（consumer 项目）：
 //   repositories { maven { url = uri("https://jitpack.io") } }
-//   dependencies { implementation("com.github.QWEA0:liquidglass:<tag>") }
+//   dependencies { implementation("com.github.daniel-zn:Liquid-Glass-Android:<commit>") }
 afterEvaluate {
     publishing {
         publications {
@@ -101,7 +101,7 @@ afterEvaluate {
                 from(components["release"])
                 groupId = "com.github.daniel-zn"
                 artifactId = "liquidglass"
-                version = "2.0.11"
+                version = "3.0.0"
             }
         }
     }

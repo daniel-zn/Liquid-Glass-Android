@@ -22,8 +22,8 @@ android {
         applicationId = "com.danielzn.liquidglass.demo"
         minSdk = 24
         targetSdk = 35
-        versionCode = 211
-        versionName = "2.0.11"
+        versionCode = 300
+        versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

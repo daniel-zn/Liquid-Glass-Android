@@ -36,13 +36,13 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.github.QWEA0:liquidglass:v2.0.11")
+    implementation("com.github.daniel-zn:Liquid-Glass-Android:main-SNAPSHOT")
 }
 ```
 
-Artifact coordinates are `com.github.QWEA0:liquidglass`. JitPack aliases the same AAR as
-`com.github.QWEA0:Liquid-Glass-Android`; both resolve to the library. Note the group is
-`com.github.QWEA0`, not `com.github.QWEA0.Liquid-Glass-Android`.
+`main-SNAPSHOT` is the latest commit on `main`; use a commit's hash to stay on one version. Not
+`com.github.QWEA0:liquidglass`: that is the upstream project, whose package is `com.example.liquidglass`.
+Here it is `com.danielzn.liquidglass`.
 
 ## Minimal working example
 
@@ -320,7 +320,7 @@ Wrong enum constants are the usual cause of a failed build. These are the only v
 
 ## Links
 
-- Repository: https://github.com/QWEA0/Liquid-Glass-Android
-- README (full API table, FAQ): https://github.com/QWEA0/Liquid-Glass-Android/blob/main/README.md
-- Lens pipeline internals: https://github.com/QWEA0/Liquid-Glass-Android/blob/main/docs/LIQUID_GLASS_V2.md
+- Repository: https://github.com/daniel-zn/Liquid-Glass-Android
+- README (full API table, FAQ): https://github.com/daniel-zn/Liquid-Glass-Android/blob/main/README.md
+- Lens pipeline internals: https://github.com/daniel-zn/Liquid-Glass-Android/blob/main/docs/LIQUID_GLASS_V2.md
 - License: MIT
