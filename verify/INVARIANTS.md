@@ -67,6 +67,10 @@ late, and `most²` doesn't bound that single frame.
 |---|---|
 | A square bevel bent by at most half its width never shows the picture mirrored | proved. For the bevels that fall off faster: tested, L `withinTheCap…` |
 | … and more than that doesn't either | **refuted**: bevel 10, refraction 6 mirrors. That is why there is a cap (`refractionNoFold`), and why it is a choice |
+| Glass over a live video is never brighter than its opacity (premultiplied) | proved, for every picture, veil, frost and rim light |
+| It is never darker than a plain picture behind it | proved up to 96 % white, and tested, B `liveGlassIsOnePiece…`. **Refuted** before: the rim light turned 245 of 255 into 241. Still refuted beyond 96 %, which is the light the picture is lifted to: 250 becomes 248 at a veil of 0.4 |
+| Its lip bends less the deeper it is and ends without a step | proved; tested, B `theLipOfLiveGlass…` |
+| Its lip never shows the picture mirrored | **refuted**: a round edge always does, in a line (5.7 px of a 40 px bevel at a refraction of 24). The look wants it |
 | The range a shader may sample is ordered and inside the recording | proved. **Refuted** before for content of a few pixels: `clamp(x, 5, 3)` is undefined |
 | The recorded margin is enough for the blur or an outward lip, and at most 8 px more than that | proved; tested, L `theRecordingReaches…`. **Refuted** before: at least 32 px, up to twice what was needed. For both at once it isn't exact: blurred pixels at the end of an outward lip repeat the edge of the recording |
 | A blur at a reduced scale is the same blur | proved that it is wide enough there to hide the pixels; tested, L `aBlurAtAReducedScale…` |
@@ -121,6 +125,7 @@ Each is a test now, named after what should hold.
 | af32ed2 glass inside of a container drawable; c6f2d18 fading glass | G `showsTheSamePictureInside…`, `alphaBlends…` |
 | 3de3a8b (#13), 0e6a327 highlight | G `theRimIsLit…`, `theHighlightTurns…` |
 | 50b683d, fa20d3c, cae5180, c4fdc94, c73715b shape of the lens | L `withinTheCap…`, `theLensFits…`, `theConvexLip…`, `theCropHolds…` |
+| 4d62cb1, 33a051b, 768160b, 4ed1b11 look of live glass | B `liveGlassIsOnePiece…`, `theLipOfLiveGlass…`, L `theLensFits…` |
 | ad9bcd7, 9ff38ea, 7d3a131 video decoder late or silent | L `theLoopClock…`, `aSlowDecoder…`, `aSilentDecoder…` |
 | d50d556, f9573f1, c88c4f8, 86bc998, 00e59ea overlay and window copies | L `aLayerIsDrawn…`, B `theLayersPanes…`, `aWindowIsCopied…` |
 | f15903b, f859ee4, 3024a97, 5c8fb69, 11a385e (#9), 3e9b38b (#17) widgets | W `aPressScales…`, `theDialogIsNarrow…`, `everyPublicWidget…`, `theToast…` |
@@ -143,4 +148,8 @@ is tested) and that a `WebView` below glass needs a hardware layer (16afe4d, doc
 - A source in another window that draws itself is followed when that window draws, not before.
 - One view with two glass drawables that share a `BackdropUnderlay` is forgotten by it when the first one leaves.
 - `LiveRim` and `GlassRimOverlay` don't apply `tint` and `glassTint`; `GlassLook` doesn't check its values.
+- Glass shows its still lens until the first picture of a video, and that isn't the same: a convex lip samples outward
+  there, the veil is grey, the rim light narrower, and there is no `frost`.
+- The bevel of a convex lip isn't continuous in the size: at twice as long as wide its limit jumps from 34 % to 46 %
+  of the short side, which shows if a control is animated across that shape.
 - Views are told apart by `identityHashCode`: two with the same one, swapped in place, would go unnoticed.

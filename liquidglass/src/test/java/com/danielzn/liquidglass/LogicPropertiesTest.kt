@@ -49,7 +49,7 @@ class LogicPropertiesTest {
         assertTrue(sampledDepth(0f, bevel, more, falloff, press) > sampledDepth(0.002f, bevel, more, falloff, press))
     }
 
-    /** cae5180: the lens of a big panel on a small control bent all of it. */
+    /** cae5180: the lens of a big panel on a small control bent all of it. 4ed1b11: a convex lip reaches further in on long shapes. */
     @Test
     fun theLensFitsTheControl() = forAll {
         val density = float(1f, 4f)
@@ -58,7 +58,8 @@ class LogicPropertiesTest {
         val look = GlassLook(bevel = float(0f, 200f), refraction = float(0f, 400f), convex = nextBoolean())
         val p = GlassGeometry.lensParams(look, w, h, float(0f, 200f), density)
         val short = max(min(w, h), 1f)
-        assertTrue(p.bevel <= max(0.34f * short, 2f))
+        val cap = if (!look.convex) 0.3f else if (max(w, h) > 2f * min(w, h)) 0.46f else 0.34f
+        assertEquals(max(min(look.bevel, cap * short), 2f), p.bevel, 1e-3f)
         assertTrue(p.refract <= 0.7f * short + 1e-3f)
         assertTrue(p.radius1TL <= max(short / 2f, 1f))
         // growing the control never shrinks the lens
@@ -101,7 +102,7 @@ class LogicPropertiesTest {
         val seen = maxOf(if (p.blurRadius > 0.01f) 3f * GlassGeometry.effectSigma(p.blurRadius * scale) / scale else 0f, if (p.outward) reach + 8f else 1f)
         assertTrue("$margin for $seen", margin >= seen && margin < seen + 9f && margin % 8 == 0)
         if (!p.outward) assertEquals(0f, reach, 0f)
-        // RimShader and the lens: the outermost channel goes offset * (1 + dispersion * offset / refract)
+        // the lens (RimShader samples the whole window's picture, inward): the outermost channel goes offset * (1 + dispersion * offset / refract)
         else if (p.convex) assertTrue(reach >= GlassGeometry.snellShift(0f, p.refract, p.bevel))
     }
 

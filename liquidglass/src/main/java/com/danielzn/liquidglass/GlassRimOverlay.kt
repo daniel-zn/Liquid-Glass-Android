@@ -655,7 +655,7 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
             GLES20.glUniform1f(u("clearInterior"), if (p.clearInterior) 1f else 0f)
             GLES20.glUniform1f(u("clearVeil"), p.clearVeil)
             GLES20.glUniform1f(u("convex"), if (p.convex) 1f else 0f)
-            GLES20.glUniform1f(u("lip"), if (p.convex) GlassGeometry.convexLip(p.refract, p.bevel) else p.bevel)
+            GLES20.glUniform1f(u("frost"), p.frost)
             GLES20.glUniform1f(u("alpha"), pane.alpha)
             val x0 = pane.x / sw * 2f - 1f
             val x1 = (pane.x + pane.w) / sw * 2f - 1f

@@ -347,7 +347,7 @@ class BackdropPropertiesTest {
         }
     }
 
-    /** GL calls that matter: the framebuffer that is drawn into, and textures made and freed. */
+    /** GL calls that matter: the framebuffer that is drawn into, textures made and freed, and the uniforms asked for. */
     @Implements(GLES20::class)
     class RecordingGl {
         companion object {
@@ -366,7 +366,8 @@ class BackdropPropertiesTest {
             @JvmStatic @Implementation fun glCreateProgram() = next++
             @JvmStatic @Implementation fun glCreateShader(type: Int) = next++
             @JvmStatic @Implementation fun glGetShaderiv(shader: Int, name: Int, out: IntArray, at: Int) { out[at] = 1 }
-            @JvmStatic @Implementation fun glGetUniformLocation(program: Int, name: String) = 1
+            val uniforms = HashSet<String>()
+            @JvmStatic @Implementation fun glGetUniformLocation(program: Int, name: String): Int { uniforms += name; return 1 }
             @JvmStatic @Implementation fun glGetAttribLocation(program: Int, name: String) = 0
             @JvmStatic @Implementation fun glVertexAttribPointer(i: Int, size: Int, type: Int, normalized: Boolean, stride: Int, p: Buffer) {}
         }
@@ -386,13 +387,115 @@ class BackdropPropertiesTest {
         }
     }
 
+    private fun <T> handle(c: Class<T>): T = ReflectionHelpers.callConstructor(c, ReflectionHelpers.ClassParameter.from(Long::class.javaPrimitiveType, 1L))
+
+    /** A uniform that is forgotten is 0, without a word (LiveRim's AGSL throws). */
+    @Test
+    @Config(shadows = [RecordingGl::class, QuietEgl::class])
+    fun theLayerSetsEveryUniformOfItsShader() {
+        val s = Stage()
+        val overlay = GlassRimOverlay("uniforms")
+        s.add(View(s.activity).apply { background = LiquidGlassDrawable().also { it.backdropUnderlay = overlay } }, 0, 0, 60, 40)
+        s.shot()
+        val reader = android.media.ImageReader.newInstance(100, 100, android.graphics.PixelFormat.RGBA_8888, 2)
+        overlay.attachToSurface(reader.surface, 100, 100)
+        val renderer = GlassRimRenderer(handle(EGLDisplay::class.java), handle(EGLConfig::class.java), handle(EGLContext::class.java))
+        renderer.render(overlay, 1, FloatArray(16), true)
+        renderer.forget(overlay)
+        renderer.release()
+        reader.close()
+        val declared = Regex("uniform \\w+ (\\w+);").findAll(RimShader.CORE).map { it.groupValues[1] }.toSet()
+        assertTrue("$declared", "frost" in declared && "size" in declared)
+        assertEquals("never set", emptySet<String>(), declared - RecordingGl.uniforms)
+    }
+
+    /**
+     * 4d62cb1, 33a051b: the lip was darker than the picture, and over a night sky frosted glass was a dark well.
+     * Over a plain picture live glass is one lighter surface (but the light it is lifted to is 96 % white, 244.8 of 255).
+     */
+    @Test
+    fun liveGlassIsOnePieceAndNeverDarkerThanWhatIsBehindIt() {
+        val s = Stage(300, 300)
+        s.backdrop.visibility = View.INVISIBLE
+        val random = Random(9)
+        val v = s.add(View(s.activity), 0, 0, 100, 100)
+        fun light(c: Int) = intArrayOf(Color.red(c), Color.green(c), Color.blue(c))
+        repeat(80) {
+            val dark = random.nextBoolean()
+            val color = Color.rgb(random.nextInt(if (dark) 40 else 256), random.nextInt(if (dark) 40 else 256), random.nextInt(if (dark) 40 else 256))
+            s.root.setBackgroundColor(color)
+            val veil = if (random.nextBoolean()) random.nextFloat() * 0.5f else 0f
+            val frost = if (veil > 0f) 0f else random.nextFloat()
+            val look = GlassLook(
+                bevel = 4f + random.nextFloat() * 80f, refraction = random.nextFloat() * 80f, falloff = random.nextInt(3).toFloat(),
+                dispersion = random.nextFloat() * 0.5f, specular = random.nextFloat() * 1.5f, saturation = 100f,
+                clearInterior = random.nextInt(4) > 0, clearVeil = veil, convex = random.nextInt(4) > 0, frost = frost
+            )
+            val w = random.nextInt(30, 280)
+            val h = random.nextInt(30, 280)
+            v.layoutParams = FrameLayout.LayoutParams(w, h).apply { leftMargin = 10; topMargin = 10 }
+            v.background = LiquidGlassDrawable(random.nextFloat() * 150f, look).apply {
+                backdropUnderlay = LiveRim("live").apply {
+                    videoW = 300f
+                    videoH = 300f
+                    setFrame(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(color) })
+                }
+            }
+            val shot = s.shot()
+            val what = "case $it: $w x $h over ${light(color).toList()}, bevel ${look.bevel} refraction ${look.refraction} veil $veil frost $frost convex ${look.convex} clear ${look.clearInterior}"
+            val behind = light(color)
+            for (y in 10 until 10 + h) for (x in 10 until 10 + w) {
+                val c = light(shot[x, y])
+                for (k in 0..2) assertTrue("$what: ${c.toList()} at $x, $y", c[k] >= minOf(behind[k], 244) - 1)
+            }
+            // Inwards from the middle of the upper and the left edge, past the rim light (6 + 3 px)
+            val centre = light(shot[10 + w / 2, 10 + h / 2])
+            if (frost > 0.1f) assertTrue("$what: no frost, ${centre.toList()}", (0..2).sumOf { k -> centre[k] - behind[k] } > 0 || behind.min() > 240)
+            for (line in listOf((10..h / 2).map { shot[10 + w / 2, 10 + it] }, (10..w / 2).map { shot[10 + it, 10 + h / 2] })) {
+                line.map(::light).zipWithNext { a, b ->
+                    for (k in 0..2) assertTrue("$what: a step from ${a.toList()} to ${b.toList()}", Math.abs(a[k] - b[k]) <= 4)
+                    // the lip may be up to 6 % lighter
+                    for (k in 0..2) assertTrue("$what: ${a.toList()} but ${centre.toList()} inside", Math.abs(a[k] - centre[k]) <= 17)
+                }
+            }
+        }
+    }
+
+    /** 768160b: a ring showed where the lip and its bent picture ended. Over a smooth picture nothing jumps. */
+    @Test
+    fun theLipOfLiveGlassEndsWithoutARing() {
+        val s = Stage(300, 300)
+        s.backdrop.visibility = View.INVISIBLE
+        val slope = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 300) for (x in 0 until 300) slope.setPixel(x, y, Color.rgb(x * 255 / 300, y * 255 / 300, 128))
+        s.root.background = android.graphics.drawable.BitmapDrawable(s.activity.resources, slope)
+        val random = Random(10)
+        val v = s.add(View(s.activity), 0, 0, 100, 100)
+        repeat(60) {
+            val look = GlassLook(
+                bevel = 20f + random.nextFloat() * 80f, refraction = 20f + random.nextFloat() * 60f, dispersion = 0f, specular = 0f,
+                saturation = 100f, clearInterior = true, convex = true, frost = random.nextInt(2).toFloat()
+            )
+            val w = random.nextInt(100, 280)
+            val h = random.nextInt(100, 280)
+            v.layoutParams = FrameLayout.LayoutParams(w, h).apply { leftMargin = 10; topMargin = 10 }
+            v.background = LiquidGlassDrawable(0f, look).apply {
+                backdropUnderlay = LiveRim("live").apply { videoW = 300f; videoH = 300f; setFrame(slope) }
+            }
+            val shot = s.shot()
+            // Inwards across the upper and the left edge; there the picture itself rises by 0.85 a pixel
+            val across = listOf((6..h / 2).map { Color.green(shot[10 + w / 2, 10 + it]) }, (6..w / 2).map { Color.red(shot[10 + it, 10 + h / 2]) })
+            val worst = across.maxOf { line -> line.zipWithNext { a, b -> Math.abs(a - b) }.max() }
+            assertTrue("case $it: a step of $worst, bevel ${look.bevel} refraction ${look.refraction} $w x $h frost ${look.frost}", worst <= 4)
+        }
+    }
+
     /** 86bc998: after the decoder's readback left its framebuffer bound, the glass was drawn into that. */
     @Test
     @Config(shadows = [RecordingGl::class, QuietEgl::class])
     fun aLayerIsDrawnIntoItsOwnSurfaceAndLeavesNothingBehind() {
         val s = Stage()
         val random = Random(7)
-        fun <T> handle(c: Class<T>): T = ReflectionHelpers.callConstructor(c, ReflectionHelpers.ClassParameter.from(Long::class.javaPrimitiveType, 1L))
         val renderer = GlassRimRenderer(handle(EGLDisplay::class.java), handle(EGLConfig::class.java), handle(EGLContext::class.java))
         val overlays = List(3) { GlassRimOverlay("o$it") }
         val readers = List(2) { android.media.ImageReader.newInstance(100, 100, android.graphics.PixelFormat.RGBA_8888, 2) }

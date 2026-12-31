@@ -48,22 +48,30 @@ class GlassLook @JvmOverloads constructor(
      */
     @JvmField var clearInterior: Boolean = false,
     /**
-     * With [clearInterior]: a faint neutral grey over the transparent inside (its opacity, 0-0.5; e.g.
-     * 0.07): what's behind is lifted and compressed a little toward mid-grey, no colour, no blur.
+     * With [clearInterior]: a faint veil over the transparent inside (its opacity, 0-0.5; e.g. 0.07), no
+     * colour, no blur. Over a live video ([LiveRim], [GlassRimOverlay]) it is almost white: what's behind is
+     * lifted, never darkened. The still lens keeps a mid-grey, which lifts dark and tames bright content.
      */
     @JvmField var clearVeil: Float = 0f,
     /**
      * Convex lip. The rim is a squircle of glass: Snell's law at index 1.5, sampling **outward**, so
      * what sits just outside the shape bends in along the edge and the bend dies out before the
      * inside (which can stay clear, [clearInterior]). [refraction] is the lip's thickness and [bevel]
-     * is how far inward it extends. Off: the older inverse-power profile, which samples inward and
-     * packs the whole bend into a thin ring.
+     * is how far inward it extends. Over a live video ([LiveRim], [GlassRimOverlay]) the lip is round and
+     * samples **inward**, by up to [refraction]: it magnifies what is under the rim. Off: the older
+     * inverse-power profile, which samples inward and packs the whole bend into a thin ring.
      */
-    @JvmField var convex: Boolean = false
+    @JvmField var convex: Boolean = false,
+    /**
+     * With [clearInterior], over a live video ([LiveRim], [GlassRimOverlay]; the still lens ignores it):
+     * 0 = the inside is clear (the real picture under a hole); up to 1 = frosted, the inside shows the soft
+     * backdrop picture lifted toward white (the frosted-light look of tvOS controls).
+     */
+    @JvmField var frost: Float = 0f
 ) {
     fun copy(): GlassLook = GlassLook(
         blurRadius, bevel, refraction, falloff, dispersion, specular, saturation, tint, dim,
-        glassTint, lightX, lightY, backdropScale, clearInterior, clearVeil, convex
+        glassTint, lightX, lightY, backdropScale, clearInterior, clearVeil, convex, frost
     )
 
     fun set(o: GlassLook) {
@@ -71,6 +79,6 @@ class GlassLook @JvmOverloads constructor(
         dispersion = o.dispersion; specular = o.specular; saturation = o.saturation; tint = o.tint
         dim = o.dim; glassTint = o.glassTint; lightX = o.lightX; lightY = o.lightY
         backdropScale = o.backdropScale; clearInterior = o.clearInterior; clearVeil = o.clearVeil
-        convex = o.convex
+        convex = o.convex; frost = o.frost
     }
 }
