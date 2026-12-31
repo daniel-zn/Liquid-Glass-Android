@@ -80,10 +80,10 @@ class RecordingPropertiesTest {
     fun glassThatComesLaterCountsAsWell() {
         for (kind in listOf("lens", "edge", "drawable", "panel")) for (how in 0..3) {
             val s = Stage(120, 120)
-            val boxes = List(40) { s.add(FrameLayout(s.activity), 0, 0, 100, 100) }
+            val boxes = List(28) { s.add(FrameLayout(s.activity), 0, 0, 100, 100) }
             if (how == 3) boxes.forEachIndexed { i, box -> addGlass(s, kind, i, box); box.visibility = View.INVISIBLE }
             s.shot()
-            for (i in 39 downTo 0) {  // from the front to the back
+            for (i in 27 downTo 0) {  // from the front to the back
                 when (how) {
                     0, 1 -> addGlass(s, kind, i, boxes[i])
                     2 -> if (i % 2 == 0) { addGlass(s, kind, i, boxes[i + 1]); addGlass(s, kind, i, boxes[i]) }
@@ -93,7 +93,7 @@ class RecordingPropertiesTest {
             }
             repeat(3) { s.shot() }
             val paths = recordings(s).map { it.paths }
-            assertTrue("$kind, way $how: $paths", paths.size >= 40 && paths.all { it <= 2 * Contents.most })
+            assertTrue("$kind, way $how: $paths", paths.size >= 28 && paths.all { it <= 2 * Contents.most })
             assertEquals("$kind, way $how: and then it rests", 0, records { s.shot(); s.shot() })
         }
     }

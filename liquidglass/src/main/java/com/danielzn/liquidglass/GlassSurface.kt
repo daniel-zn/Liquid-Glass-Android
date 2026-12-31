@@ -8,8 +8,8 @@ import android.view.View
  *
  * The renderers record [glassBackdropSource] (minus the glass itself) and, under it,
  * [glassUnderlay]: content that is on screen but not in the view tree, such as a video
- * [android.view.SurfaceView] (see [SurfaceBackdrop]). Glass views found while another
- * glass is sampling are hidden from that sample (glass does not refract glass).
+ * [android.view.SurfaceView] (see [SurfaceBackdrop]). Of other glass, what lies behind this one is
+ * recorded with its effect as long as a frame stays affordable (see BackdropCapture).
  */
 interface GlassSurface {
     /** The view whose drawing is the backdrop (null: nothing to sample). */

@@ -3,7 +3,6 @@ package com.danielzn.liquidglass
 import android.app.Dialog
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Color
 import android.os.SystemClock
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
@@ -20,7 +19,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import kotlin.math.abs
 import kotlin.random.Random
 
 /** Tab bars, chips, buttons, the dialog and the toast under random use. "was:" and commit ids name fixed bugs. */

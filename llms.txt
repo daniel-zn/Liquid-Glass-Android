@@ -89,14 +89,15 @@ sibling placed after the background content in a `FrameLayout` (or any overlappi
 
 ```kotlin
 val glass = findViewById<LiquidGlassView>(R.id.glass)
-glass.enableDynamicBackground = true   // REQUIRED if the backdrop moves or the view moves
+glass.enableDynamicBackground = true   // REQUIRED below API 31 if the backdrop or the view moves
 ```
 
 ## Critical gotchas
 
-- **`enableDynamicBackground` defaults to `false`.** Without setting it to `true`, the
-  backdrop is captured once and the glass looks frozen while scrolling or dragging. This is
-  the single most common integration mistake.
+- **`enableDynamicBackground` defaults to `false`.** From API 31 on the glass follows everything
+  that changes in its own window anyway. Below API 31, or with a `backdropSource` in another
+  window (glass in a dialog), the backdrop is captured once and looks frozen unless this is
+  `true`. It costs nothing while nothing changes.
 - **The glass cannot sample views that are not behind it.** It captures its parent's
   backdrop. A `LiquidGlassView` with nothing painted behind it renders as an empty tint.
 - **A `WebView` in the backdrop needs a hardware layer.** When the glass captures a tree that
@@ -178,11 +179,11 @@ Wrong enum constants are the usual cause of a failed build. These are the only v
 - `LiquidGlassView.backdropSource: View?` — which view to capture as the backdrop. `null`
   (default) = the direct parent, so the backdrop must be a sibling. Set it to any view in the
   tree (a RecyclerView the glass floats over, a wallpaper outside the ScrollView) and the
-  overlap is computed from screen coordinates. Keeps the GPU pipeline; scroll in the source
-  tree auto-invalidates the glass. XML: `app:backdropSourceId="@id/…"`. The source must not be
-  the glass itself or one of its descendants. When the source is an ancestor of the glass, the
-  branch that contains the glass is captured last, so siblings drawn after that branch end up
-  beneath it, and scale/rotation on containers along the branch is not applied to their content.
+  overlap is computed from screen coordinates. Keeps the GPU pipeline; from API 31 on the glass
+  follows any change of the source in its own window. XML: `app:backdropSourceId="@id/…"`. The
+  source must not be the glass itself or one of its descendants. When the source is an ancestor
+  of the glass, only what lies behind the glass is captured, and scale/rotation on containers
+  between the two is not applied to their content.
 - `LiquidGlassView.setCustomBackdropCapture(capture: ((RectF) -> Bitmap?)?)` — supply the backdrop
   bitmap yourself. Forces the CPU pipeline (disables the API 31+/33+ GPU paths); prefer
   `backdropSource` unless the backdrop is not a View at all.
@@ -191,8 +192,8 @@ Wrong enum constants are the usual cause of a failed build. These are the only v
   `activity.findViewById(android.R.id.content)`, and never inside `glass.apply { … }` where
   `findViewById` resolves to `View.findViewById` and silently returns `null`; (2) window
   animations are SurfaceFlinger transforms that never redraw the view tree, so the refraction
-  freezes — disable them (`window.setWindowAnimations(0)`), animate a view inside the window
-  and `glass.invalidate()` per frame (for `BottomSheetBehavior` drags, from `onSlide`);
+  freezes — disable them (`window.setWindowAnimations(0)`) and animate a view inside the window,
+  which the glass follows; `enableDynamicBackground = true` if the activity changes meanwhile;
   (3) clear every background layer and set `dimAmount` to 0, and put `enableEdgeToEdge` in the
   theme since the dialog reads it at construction. For a plain `AlertDialog`, use
   `LiquidGlassDialogBuilder` instead of doing all three by hand.
@@ -321,6 +322,5 @@ Wrong enum constants are the usual cause of a failed build. These are the only v
 
 - Repository: https://github.com/QWEA0/Liquid-Glass-Android
 - README (full API table, FAQ): https://github.com/QWEA0/Liquid-Glass-Android/blob/main/README.md
-- Agent integration guide: https://github.com/QWEA0/Liquid-Glass-Android/blob/main/AGENTS.md
 - Lens pipeline internals: https://github.com/QWEA0/Liquid-Glass-Android/blob/main/docs/LIQUID_GLASS_V2.md
 - License: MIT

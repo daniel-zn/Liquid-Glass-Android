@@ -21,17 +21,19 @@ kernels() {  # compiler, name, runner, cases, flags...
         "$compiler" -std=c++17 -I"$cpp" $(echo "$@" | sed 's/-O3 -ffast-math/-O2/') verify/native/kernel_properties.cpp "$out/$name.o" -o "$out/$name" &&
         $runner "$out/$name" "$cases"
 }
-exhaustive() {
-    "$cxx" -std=c++17 -O3 -ffast-math -pthread verify/proofs/exhaustive.cpp -o "$out/exhaustive" && "$out/exhaustive"
+cpp_proof() {  # name, flags...
+    name=$1; shift
+    "$cxx" -std=c++17 -O3 "$@" -pthread "verify/proofs/$name.cpp" -o "$out/$name" && "$out/$name"
 }
 drawing() {
     verify/host/build.sh && ./gradlew --console=plain :liquidglass:testDebugUnitTest :app:testDebugUnitTest -PhostNative=verify/build
 }
 
 part config python3 verify/config.py
-part view_tree python3 verify/proofs/view_tree.py 6
+part view_tree python3 verify/proofs/view_tree.py
 if python3 -c 'import z3' 2>/dev/null; then part lemmas python3 verify/proofs/lemmas.py; else echo "left out: lemmas (no z3)"; fi
-part exhaustive exhaustive
+part exhaustive cpp_proof exhaustive -ffast-math
+part paths cpp_proof paths
 part kernels kernels "$cxx" kernels_host "" 400 -O3 -ffast-math
 part kernels_sanitized kernels "$cxx" kernels_san "" 100 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
 if command -v aarch64-linux-gnu-g++ >/dev/null && command -v qemu-aarch64 >/dev/null; then

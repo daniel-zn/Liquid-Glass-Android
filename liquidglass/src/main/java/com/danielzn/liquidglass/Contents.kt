@@ -17,6 +17,7 @@ internal class Contents {
     private val own = ArrayList<Contents>()
     private val glass = ArrayList<Contents>()  // in all of the views
     private val leftOut = ArrayList<Contents>()
+    private var collectedAt = -1
     private var countedAt = -1
     private var pathsThen = 1
 
@@ -43,23 +44,26 @@ internal class Contents {
      * nothing has to be left out any more.
      */
     private fun outOfBounds(): Boolean {
-        count()
+        if (countedAt != counts || isUnsure) count()
         val n = paths
         return if (n > most) n > pathsThen else leftOut.size > 0 && leftOut.sumPaths(n) <= most
     }
 
+    /** [paths] as they are now: something behind this glass may have been recorded again since. */
+    fun pathsNow(): Int {
+        if (countedAt != counts) count()
+        return paths
+    }
+
     private fun count() {
-        if (countedAt != glassCame || isUnsure) {
-            countedAt = glassCame
+        countedAt = counts  // first, so that this ends in any case
+        if (collectedAt != glassCame || isUnsure) {
+            collectedAt = glassCame
             glass.clear()
             leftOut.clear()
             isUnsure = false
             for (i in views.indices) if (!BackdropCapture.collect(views[i], glass)) isUnsure = true
             for (i in without.indices) BackdropCapture.collect(without[i], leftOut)
-            // What that glass refers to first
-            for (i in glass.indices) if (glass[i].countedAt != glassCame) glass[i].count()
-            for (i in leftOut.indices) if (leftOut[i].countedAt != glassCame) leftOut[i].count()
-            for (i in own.indices) if (own[i].countedAt != glassCame) own[i].count()
         }
         paths = own.sumPaths(glass.sumPaths(1))
     }
@@ -74,7 +78,7 @@ internal class Contents {
 
     private fun List<Contents>.sumPaths(start: Int): Int {
         var n = start
-        for (i in indices) n = (n + get(i).paths).coerceAtMost(1 shl 20)
+        for (i in indices) n = (n + get(i).pathsNow()).coerceAtMost(1 shl 20)
         return n
     }
 
@@ -89,7 +93,13 @@ internal class Contents {
         paths = 1
         pathsThen = 1
         isUnsure = false
-        countedAt = glassCame
+        collectedAt = glassCame
+        countedAt = counts
+    }
+
+    /** It has been made again, [before] with this many [paths]: what refers to it has to count again. */
+    fun made(before: Int) {
+        if (paths != before) counts++
     }
 
     /** [view] was drawn into it. */
@@ -114,7 +124,7 @@ internal class Contents {
 
     fun refersTo(other: Contents) {
         own.add(other)
-        paths += other.paths
+        paths += other.pathsNow()
         pathsThen = paths
     }
 
@@ -137,6 +147,7 @@ internal class Contents {
         leftOut.addAll(other.leftOut)
         paths = other.paths
         pathsThen = other.pathsThen
+        collectedAt = other.collectedAt
         countedAt = other.countedAt
     }
 
@@ -162,10 +173,12 @@ internal class Contents {
         @JvmField var most = 32
 
         private var glassCame = 0
+        private var counts = 0
 
         /** Some glass was shown, hidden or drawn for the first time. */
         fun glassCameOrWent() {
             glassCame++
+            counts++
         }
     }
 }

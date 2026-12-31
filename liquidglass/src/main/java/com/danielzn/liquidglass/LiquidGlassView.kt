@@ -36,7 +36,6 @@ import android.util.AttributeSet
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
@@ -485,9 +484,8 @@ open class LiquidGlassView @JvmOverloads constructor(
      *
      * 注意：
      * - source 不能是玻璃自身或它的后代（会造成录制重入），传入时被忽略并打日志
-     * - source 是玻璃的跨层级祖先（比如整个根布局）时，玻璃所在的那条分支
-     *   会被单独补画在最后（见 [BackdropCapture]）：同层里排在它之后的兄弟视图
-     *   会被它盖住，分支上的容器带缩放/旋转时其内容不跟着变换
+     * - source 是玻璃的跨层级祖先（比如整个根布局）时，只捕获玻璃背后的内容；
+     *   两者之间的容器带缩放/旋转时其内容不跟着变换（见 [BackdropCapture]）
      * - 玻璃超出 source 边界的部分捕获为透明，需要自行保证覆盖关系
      * - API 31+ 上，玻璃会自动跟随同一 window 里 source 的任何变化；source 在别的 window，
      *   或 API 31 以下，需要开 [enableDynamicBackground]（滚动除外，见 [backdropScrollListener]）

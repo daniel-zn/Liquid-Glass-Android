@@ -16,9 +16,9 @@
  * RenderNode（既不重入也不成环），dispatchDraw 实时执行，被临时置为 INVISIBLE
  * 的下一层会被跳过。每层的定位取屏幕坐标差，各级滚动与平移自动带上。
  *
- * 已知取舍（只影响 source 是跨层级祖先的情况）：
- * - 路径上的容器带缩放/旋转/透明度时，这些变换不会作用到它的内容上；
- * - 玻璃所在的分支单独补画在最后，同层里排在它之后的兄弟视图会被它盖住。
+ * 每一层只画排在玻璃（或它所在分支）之前的子级：之后的在玻璃前面，本来就不该出现在玻璃里。
+ * 已知取舍（只影响 source 是跨层级祖先的情况）：路径上的容器带缩放/旋转/透明度时，
+ * 这些变换不会作用到它的内容上。
  *
  * **What a recording refers to.** Drawing a child on a hardware canvas records a reference to its node, so what that
  * child draws later shows without another recording. That has limits, all of them in [BackdropCapture.draw]:
@@ -338,7 +338,7 @@ internal class BackdropCapture {
             if (isOutside(canvas, area, group, child)) continue
             val glass = ArrayList<Contents>().also { collect(child, it) }
             found[i] = glass
-            paths[i] = glass.sumOf { it.paths }
+            paths[i] = glass.sumOf { it.pathsNow() }
             sum += paths[i]
         }
         var from = end

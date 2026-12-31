@@ -102,6 +102,7 @@ internal class BackdropNode {
         recorded = true
         wasStale = stale
         stale = false
+        val paths = contents.paths
         lastSource = source
         lastOffset[0] = offset[0]
         lastOffset[1] = offset[1]
@@ -126,6 +127,7 @@ internal class BackdropNode {
         } else {
             node.record(w, h) { drawBackdrop(it, hostView, surface, source, panel, margin, scale) }
         }
+        contents.made(paths)
         return true
     }
 

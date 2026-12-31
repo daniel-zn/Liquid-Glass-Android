@@ -16,7 +16,7 @@ import kotlin.math.max
  * buttons): what is behind the panel plus the panel's own material, recorded once per panel and
  * rendered once into a GPU layer, which every control on it then samples. Without it each control
  * records (and the GPU rasterizes) its own copy of the window under it: a dozen of them per change.
- * Controls on the panel don't refract each other (glass never refracts glass), which this keeps.
+ * Controls on the panel don't refract each other: glass right on glass is one piece of it.
  */
 @RequiresApi(Build.VERSION_CODES.S)
 internal object SharedBackdrop {

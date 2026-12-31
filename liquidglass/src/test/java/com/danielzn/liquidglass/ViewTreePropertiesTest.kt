@@ -182,6 +182,44 @@ class ViewTreePropertiesTest {
         }
     }
 
+    /**
+     * Was: exponentially many. Counted here by going all the ways a frame goes, not from what [Contents] has noted.
+     * The bounds are those of verify/proofs/paths.cpp for one recording. Two kinds of glass show more than one: a
+     * [ScrollEdgeBlurView] a weakly and a strongly blurred one, a control on a glass panel that of the panel, too.
+     */
+    @Test
+    fun aFrameNeverGoesTooOftenThroughTheSameGlass() {
+        val lists = listOf("own", "glass").map { name -> Contents::class.java.getDeclaredField(name).apply { isAccessible = true } }
+        fun ways(c: Contents): Int = 1 + lists.sumOf { list -> (list.get(c) as List<*>).sumOf { ways(it as Contents) } }
+        for (seed in 300 until 315) {
+            val random = Random(seed)
+            val s = Stage(240, 300)
+            val most = 2 + seed % 4
+            Contents.most = most
+            val containers = tree(s, random, sourcesAnywhere = false)
+            fun surface(v: View) = if (v is ScrollEdgeBlurView) v.surface else v as? GlassSurface ?: v.background as? GlassSurface
+            fun recordings(v: View): Int {
+                val panel = surface(v)?.glassBackdropSource?.let { SharedBackdrop.anchorFor(v, it) }
+                return (1 + (panel?.let { recordings(it) } ?: 0)) * if (v is ScrollEdgeBlurView) 2 else 1
+            }
+            fun check(what: String, limit: (Int) -> Int) = all(s.root).filter { it.isShown }.forEach { v ->
+                val n = ways(surface(v)?.recording ?: return@forEach)
+                val most = limit(recordings(v))
+                assertTrue("seed $seed, $what: $n ways to ${v.javaClass.simpleName}, most $most", n <= most)
+            }
+            repeat(8) {
+                val what = List(1 + random.nextInt(3)) { change(s, random, containers, fades = true) }
+                repeat(6) { n ->
+                    s.root.invalidate()
+                    s.shot()
+                    val deepest = all(s.root).maxOf { recordings(it) }
+                    check("frame $n after $what") { it * most * deepest * most }
+                }
+                check("at rest after $what") { it * most }
+            }
+        }
+    }
+
     @Test
     fun recordingsEndAfterAChange() {
         for (seed in 200 until 215) {

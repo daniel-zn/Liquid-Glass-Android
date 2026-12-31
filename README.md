@@ -214,9 +214,9 @@ class MainActivity : AppCompatActivity() {
 
         val glass = findViewById<LiquidGlassView>(R.id.glass)
 
-        // REQUIRED whenever the backdrop moves, or the glass itself moves.
-        // Defaults to false — forgetting this is the #1 integration mistake:
-        // the backdrop is captured once and the glass looks frozen.
+        // From API 31 on the glass follows whatever changes behind it by itself. Below that every
+        // update is a capture on the CPU, so there you have to ask for it, or the glass looks frozen.
+        // It costs nothing while nothing changes.
         glass.enableDynamicBackground = true
     }
 }
@@ -262,7 +262,7 @@ pipeline; below API 33 they are accepted and silently ignored — no exception i
 
 | Property | Type | Default | Range | Notes |
 |---|---|---|---|---|
-| `enableDynamicBackground` | Boolean | `false` | — | **Set to `true`** if the backdrop or the glass moves. Otherwise the backdrop is captured once. |
+| `enableDynamicBackground` | Boolean | `false` | — | Keeps the backdrop up to date where the glass doesn't by itself: **below API 31**, and for a `backdropSource` in **another window** (glass in a dialog). Nothing is drawn while nothing changes. |
 | `cornerRadius` | Float | `999f` | px | `999f` = pill. The SDF tracks this, so refraction follows the radius. |
 | `material` | `GlassMaterial` | `REGULAR` | — | **33+** `REGULAR` = readability first · `CLEAR` = over media |
 | `refractionHeight` | Float | `160f` | 0–300 px | **33+** How far inward the sample point sits right at the rim. The displacement decays inward along the `refractionFalloff` profile |
@@ -359,20 +359,18 @@ between light and dark to match the backdrop, until you set an explicit color.
 See [docs/LIQUID_GLASS_V2.md](docs/LIQUID_GLASS_V2.md) for the full lens-pipeline documentation.
 
 > **Using an AI coding agent?** [llms.txt](llms.txt) is a condensed, machine-readable digest of
-> this API, and [AGENTS.md](AGENTS.md) has an integration checklist plus the mistakes agents
-> most often make with this library.
+> this API, with the mistakes agents most often make with this library.
 
 ### ❓ FAQ
 
 **How do I add iOS 26 Liquid Glass to an existing Android XML layout?**
 Add the JitPack repo and the `:liquidglass` dependency, then put a
 `com.danielzn.liquidglass.LiquidGlassView` in your layout over some background content and
-set `enableDynamicBackground = true`. Full snippet in [Quick Start](#-quick-start).
+set `enableDynamicBackground = true` (needed below API 31). Full snippet in [Quick Start](#-quick-start).
 
 **How do I put glass over a `ScrollView` / `RecyclerView`?**
 The glass captures its **direct parent**, so the scrolling content must be in that parent —
-put the `ScrollView` and the glass in one `FrameLayout`, glass declared last, and set
-`enableDynamicBackground = true` so it keeps up with the scroll. If they can't share a parent,
+put the `ScrollView` and the glass in one `FrameLayout`, glass declared last. If they can't share a parent,
 set `backdropSource` to the scrolling view instead: the glass then reads that view from
 anywhere in the tree, the overlap is computed from screen coordinates, and scrolling it
 repaints the glass automatically. Note that glass inside a `ScrollView` scrolling *with* the
@@ -411,9 +409,9 @@ from the in-activity case:
    and any `windowAnimationStyle`) is a SurfaceFlinger transform — the view tree never
    redraws, `getLocationOnScreen` never changes, and the refraction freezes on the last
    pre-animation frame while the surface slides. Disable it (`window.setWindowAnimations(0)`)
-   and animate a view inside the window instead, calling `glass.invalidate()` each frame so
-   the display list is re-recorded. Same for `BottomSheetBehavior` drags — it moves the sheet
-   with `offsetTopAndBottom`, which doesn't re-record children, so invalidate from `onSlide`.
+   and animate a view inside the window instead: the glass notices that it moved, also when
+   `BottomSheetBehavior` drags it. Set `enableDynamicBackground = true` if the activity below
+   changes while the dialog is open.
 3. **Clear the window backgrounds,** or the glass sits on the dialog's opaque background.
    For `BottomSheetDialog` that means the window, `container`, `coordinator` and
    `design_bottom_sheet`; edge-to-edge has to come from the *theme* (`enableEdgeToEdge`),
@@ -428,7 +426,7 @@ built for Compose and is more mature. This library exists for the View system.
 
 **I added the view but I don't see any effect. Why?**
 Three usual causes, in order of likelihood:
-1. `enableDynamicBackground` is still `false`, so the backdrop was captured once.
+1. Below API 31, or in a dialog: `enableDynamicBackground` is still `false`, so the backdrop was captured once.
 2. Nothing is drawn behind the glass — it samples its parent's backdrop, so it needs a
    sibling painted before it in an overlapping parent.
 3. The backdrop is a flat colour or a smooth gradient. **Refraction and dispersion are
@@ -581,7 +579,7 @@ Inspired by the glassmorphism design trend and liquid-glass-react library.
 完整透镜管线文档见 [docs/LIQUID_GLASS_V2.md](docs/LIQUID_GLASS_V2.md)。
 
 > **在用 AI 编程助手？**[llms.txt](llms.txt) 是这套 API 的机器可读精简版，
-> [AGENTS.md](AGENTS.md) 里有接入清单和 agent 最常犯的几个错。
+> 里面也列了 agent 最常犯的几个错。
 
 ### 📱 演示
 
@@ -695,9 +693,8 @@ class MainActivity : AppCompatActivity() {
 
         val glass = findViewById<LiquidGlassView>(R.id.glass)
 
-        // 背景会动、或者玻璃自己会动时【必须】开启。
-        // 默认 false —— 漏掉这行是最常见的接入错误：
-        // 背景只会被捕获一次，玻璃看起来像是冻住了。
+        // API 31 起，玻璃会自动跟随背后的一切变化。更低版本每次更新都要在 CPU 上捕获，
+        // 所以需要显式开启，否则玻璃看起来像是冻住了。画面静止时没有任何开销。
         glass.enableDynamicBackground = true
     }
 }
@@ -743,7 +740,7 @@ glass.aberrationIntensity = 2f
 
 | 属性 | 类型 | 默认值 | 范围 | 说明 |
 |---|---|---|---|---|
-| `enableDynamicBackground` | Boolean | `false` | — | 背景或玻璃会动时**必须设为 `true`**，否则背景只捕获一次 |
+| `enableDynamicBackground` | Boolean | `false` | — | 在玻璃不会自动跟随的地方保持背景更新：**API 31 以下**，以及 `backdropSource` 在**另一个 window**（弹窗里的玻璃）。画面静止时不绘制 |
 | `cornerRadius` | Float | `999f` | px | `999f` = 药丸形。SDF 跟随此值，折射随圆角变化 |
 | `material` | `GlassMaterial` | `REGULAR` | — | **33+** `REGULAR` 重可读性 · `CLEAR` 覆盖媒体 |
 | `refractionHeight` | Float | `160f` | 0–300 px | **33+** 贴边处采样点往内走的距离。位移沿 `refractionFalloff` 决定的剖面往内衰减 |
@@ -842,11 +839,11 @@ glass.aberrationIntensity = 2f
 **怎么在已有的 Android XML 布局里加 iOS 26 液态玻璃？**
 加上 JitPack 仓库和 `:liquidglass` 依赖，在布局里把
 `com.danielzn.liquidglass.LiquidGlassView` 放在某个背景内容之上，然后设
-`enableDynamicBackground = true`。完整代码见[快速开始](#-快速开始)。
+`enableDynamicBackground = true`（API 31 以下需要）。完整代码见[快速开始](#-快速开始)。
 
 **怎么在 `ScrollView` / `RecyclerView` 上面加玻璃？**
 玻璃捕获的是**直接父容器**，所以滚动内容必须在这个父容器里：把 `ScrollView` 和玻璃放进
-同一个 `FrameLayout`、玻璃写在后面，再设 `enableDynamicBackground = true` 让它跟上滚动。
+同一个 `FrameLayout`、玻璃写在后面。
 如果两者没法放在同一个父容器里，就把 `backdropSource` 指向那个滚动视图——玻璃可以待在树的
 任意位置，覆盖区域按屏幕坐标实时算，滚动时自动重绘。另外，玻璃如果是**跟着内容一起滚动**的，
 它看到的背景本来就不变，这是物理正确的结果，不是 bug。
@@ -878,9 +875,9 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
 2. **别用 window 动画。** window 动画（`BottomSheetDialog` 的默认行为，以及任何
    `windowAnimationStyle`）是 SurfaceFlinger 层的变换，window 内的 view 树全程不重绘，
    `getLocationOnScreen` 不变，折射就冻在动画前的最后一帧被 surface 拖着走。
-   关掉它（`window.setWindowAnimations(0)`），改成动 window 内部的 view，并逐帧
-   `glass.invalidate()` 强制重录 display list。`BottomSheetBehavior` 拖拽同理——它用
-   `offsetTopAndBottom` 挪容器，不会重录子视图，需要在 `onSlide` 里重绘。
+   关掉它（`window.setWindowAnimations(0)`），改成动 window 内部的 view：玻璃会发现自己被移动了，
+   `BottomSheetBehavior` 拖拽时也一样。弹窗打开期间底下的 Activity 还会变化的话，
+   设 `enableDynamicBackground = true`。
 3. **清掉 window 的各层底色**，否则玻璃是坐在对话框的不透明背景上。`BottomSheetDialog`
    要清 window、`container`、`coordinator` 和 `design_bottom_sheet` 四层；edge-to-edge
    必须由**主题**给（`enableEdgeToEdge`），因为对话框在构造时就读了它。另外把 `dimAmount`
@@ -893,7 +890,7 @@ WebView 大小的纹理。`webView.settings.offscreenPreRaster = true` 只能缓
 
 **加上了但看不到任何效果，为什么？**
 三个常见原因，按概率排序：
-1. `enableDynamicBackground` 还是 `false`，背景只被捕获了一次。
+1. API 31 以下或在弹窗里：`enableDynamicBackground` 还是 `false`，背景只被捕获了一次。
 2. 玻璃背后什么都没画。它采样的是父容器的背景，需要在重叠父容器里有个排在它前面的兄弟视图。
 3. 背景是纯色或平滑渐变。**没有高频细节就看不出折射和色散**，
    请用图标网格、文字或照片测试。
