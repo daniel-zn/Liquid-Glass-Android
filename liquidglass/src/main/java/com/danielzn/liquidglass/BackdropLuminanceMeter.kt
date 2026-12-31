@@ -33,8 +33,7 @@ internal class BackdropLuminanceMeter(
     private val capture = BackdropCapture()
 
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
-        drawn = true
-        schedule()
+        onWindowDrawn()
         true
     }
 
@@ -48,10 +47,7 @@ internal class BackdropLuminanceMeter(
         if (sample.isNaN()) return@Runnable
         level.submit(sample)
         onLuminance(level.smoothed)
-        // Another window's drawing goes unnoticed here, so that one is sampled all the time
-        val elsewhere = view.backdropView?.rootView !== view.rootView
-        if (elsewhere) drawn = true
-        if (elsewhere || !level.isSettled(sample)) schedule()
+        if (!level.isSettled(sample)) schedule()
     }
 
     fun start() {
@@ -70,6 +66,12 @@ internal class BackdropLuminanceMeter(
         view.removeCallbacks(tick)
         bitmap?.recycle()
         bitmap = null
+    }
+
+    /** The window of the glass or that of its backdrop draws: there may be something new behind the glass. */
+    fun onWindowDrawn() {
+        drawn = true
+        schedule()
     }
 
     private fun schedule() {

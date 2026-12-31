@@ -21,14 +21,18 @@
  * - 玻璃所在的分支单独补画在最后，同层里排在它之后的兄弟视图会被它盖住。
  *
  * **What a recording refers to.** Drawing a child on a hardware canvas records a reference to its node, so what that
- * child draws later shows without another recording. For glass this has two limits, both in [BackdropCapture.draw]:
- * glass only refers to glass that comes before it in the view tree (or the references would form a circle, and HWUI
- * would follow it until its stack overflows), and to so much of it that a frame stays affordable ([Contents.paths]).
- * What lies beyond them is copied without its glass: same place, same content, no refraction of its own.
+ * child draws later shows without another recording. That has limits, all of them in [BackdropCapture.draw]:
+ * - only views that the window draws as well: it is the window that keeps their nodes up to date, and an old node
+ *   may hold views that have long been moved elsewhere;
+ * - of glass only what comes before this one in the view tree, or the references would form a circle, and HWUI
+ *   would follow it until its stack overflows;
+ * - of that only so much that a frame stays affordable ([Contents.paths]).
+ * Glass beyond the last two is copied without its effect: same place, same content, no refraction of its own.
  */
 package com.danielzn.liquidglass
 
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.DrawableContainer
 import android.graphics.drawable.DrawableWrapper
@@ -68,9 +72,36 @@ internal class BackdropCapture {
 
         /**
          * Whether the glass in [source], which doesn't contain [glass], has to be left out of its backdrop: it comes
-         * after [glass] and may record that itself, or [source] is hidden, so that nothing keeps its glass up to date.
+         * after [glass] and may record that itself, or the window doesn't draw [source] and keep its glass up to date.
          */
-        fun isPlain(source: View, glass: View): Boolean = !source.isShown || isAfter(source, glass)
+        fun isPlain(source: View, glass: View): Boolean = !isDrawn(source) || isAfter(source, glass)
+
+        private fun isDrawn(view: View): Boolean {
+            if (!view.isShown) return false
+            var v = view
+            while (true) {
+                val parent = v.parent as? ViewGroup ?: return true
+                if (isLeftOut(parent, v)) return false
+                v = parent
+            }
+        }
+
+        /** Whether the framework doesn't draw [child], visible as it may be, because it lies outside of [parent]. */
+        fun isLeftOut(parent: ViewGroup, child: View): Boolean {
+            val inset = parent.clipToPadding
+            return isOutside(
+                parent, child, if (inset) parent.paddingLeft else 0, if (inset) parent.paddingTop else 0,
+                parent.width - if (inset) parent.paddingRight else 0, parent.height - if (inset) parent.paddingBottom else 0
+            )
+        }
+
+        /** Whether the framework doesn't draw [child] when only this part of [parent] is to be drawn. */
+        fun isOutside(parent: ViewGroup, child: View, left: Int, top: Int, right: Int, bottom: Int): Boolean {
+            val x = child.left - parent.scrollX
+            val y = child.top - parent.scrollY
+            return (x >= right || x + child.width <= left || y >= bottom || y + child.height <= top) &&
+                parent.clipChildren && child.matrix.isIdentity
+        }
 
         /** Whether [source] comes after [glass] in their view tree. */
         private fun isAfter(source: View, glass: View): Boolean {
@@ -131,6 +162,18 @@ internal class BackdropCapture {
             return false
         }
 
+        /** The recordings that referring to [view] leads to, [into] the list; false if some of its glass wasn't drawn yet. */
+        fun collect(view: View, into: ArrayList<Contents>): Boolean {
+            if (view.visibility != View.VISIBLE) return true
+            var all = true
+            eachGlass(view) { glass ->
+                val recording = glass.recording
+                if (recording != null) into.add(recording) else all = false
+            }
+            if (view is ViewGroup) for (i in 0 until view.childCount) if (!collect(view.getChildAt(i), into)) all = false
+            return all
+        }
+
         /**
          * Views hidden by the recordings in progress, innermost last. One stack for all of them: a recording
          * restores what lies above the size it found, so one started inside another (a glass drawn by this
@@ -165,12 +208,13 @@ internal class BackdropCapture {
      * position listener a wrong frame (the real surface could jump).
      *
      * @param canvas 画布原点需已对齐 [source] 左上角
+     * @param area the part of [source] that is recorded, null for all that [canvas] shows
      * @param contents of the recording [canvas] makes; null when it draws pixels, where nothing is referred to
      * @param noGlass leave out all other glass
      */
     fun draw(
         canvas: Canvas, source: View, glass: View, underlay: BackdropUnderlay? = null,
-        contents: Contents? = null, noGlass: Boolean = false
+        area: Rect? = null, contents: Contents? = null, noGlass: Boolean = false
     ) {
         contents?.clear()
         if (underlay != null) {
@@ -186,7 +230,7 @@ internal class BackdropCapture {
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            drawLevel(canvas, source, glass, contents, noGlass)
+            drawLevel(canvas, source, glass, area?.let { Rect(it) }, contents, noGlass)
         } else {
             // Nothing can be hidden here without a layout pass; the glass skips itself on a software canvas
             val save = canvas.save()
@@ -197,18 +241,18 @@ internal class BackdropCapture {
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun drawLevel(canvas: Canvas, host: View, glass: View, contents: Contents?, noGlass: Boolean) {
+    private fun drawLevel(canvas: Canvas, host: View, glass: View, area: Rect?, contents: Contents?, noGlass: Boolean) {
         // 这一层要跳过的直接子级：玻璃本身，或玻璃所在的那条分支。
         // host 不是玻璃的祖先（同级/跨层级/跨 window 的背景来源）时为 null，
         // 这种情况没有重入风险，整棵照常画。
         val branch = childOnPathTo(host, glass)
-        drawContent(canvas, host, branch, noGlass || (branch == null && isPlain(host, glass)), contents, listed = true)
+        drawContent(canvas, host, branch, noGlass || (branch == null && isPlain(host, glass)), area, contents, listed = true)
         if (branch == null || branch === glass) return
 
         // 分支刚才被跳过了，这里单独补画（坐标取屏幕差，自带滚动/平移）
         host.getLocationOnScreen(location)
-        var dx = -location[0].toFloat()
-        var dy = -location[1].toFloat()
+        var dx = -location[0]
+        var dy = -location[1]
         branch.getLocationOnScreen(location)
         dx += location[0]
         dy += location[1]
@@ -216,9 +260,10 @@ internal class BackdropCapture {
 
         val save = canvas.save()
         if (clip) canvas.clipRect(0f, 0f, host.width.toFloat(), host.height.toFloat())
-        canvas.translate(dx, dy)
+        canvas.translate(dx.toFloat(), dy.toFloat())
+        area?.offset(-dx, -dy)
         if (clip) canvas.clipRect(0f, 0f, branch.width.toFloat(), branch.height.toFloat())
-        drawLevel(canvas, branch, glass, contents, noGlass)
+        drawLevel(canvas, branch, glass, area, contents, noGlass)
         canvas.restoreToCount(save)
     }
 
@@ -226,10 +271,12 @@ internal class BackdropCapture {
      * Copies [host] with the children before [until] (what follows is in front of the glass), or all of them if
      * that is null. Its children are referred to; from the first one on that must do without its glass ([plain]:
      * every one that holds some, else as many as the budget demands, the most expensive first) they are copied
-     * one by one, in their order. [listed]: which children it has is in the [SourceSnapshot].
+     * one by one, in their order. [listed]: which children it has in [area] is in the [SourceSnapshot].
      */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun drawContent(canvas: Canvas, host: View, until: View?, plain: Boolean, contents: Contents?, listed: Boolean) {
+    private fun drawContent(
+        canvas: Canvas, host: View, until: View?, plain: Boolean, area: Rect?, contents: Contents?, listed: Boolean
+    ) {
         val group = host as? ViewGroup
         val end = if (group == null) 0 else if (until != null) group.indexOfChild(until) else group.childCount
         val save = canvas.save()
@@ -239,25 +286,27 @@ internal class BackdropCapture {
         // Nothing of a view with glass can be drawn without that glass but its children: a background sits in a
         // node of its own, which the view fills again whenever it draws, for everyone who refers to it
         val muted = plain && isGlass(host)
-        val without = if (group == null) null else withoutGlass(canvas, group, end, plain, contents)
+        val without = if (group == null) null else withoutGlass(canvas, area, group, end, plain, contents)
         var from = if (muted) 0 else without?.indexOf(true) ?: -1
         if (from < 0) from = end
+        if (contents != null) {
+            if (!muted && (plain || !listed || !host.willNotDraw())) contents.copies(host)
+            else if (group != null && (muted || from < end)) contents.copiesChildren(group)
+            if (!plain && !listed) eachGlass(host) { glass -> glass.recording?.let { contents.refersTo(it) } }
+        }
         if (!muted) {
             val restoreTo = hidden.size
             if (group != null) for (i in 0 until group.childCount) {
                 val child = group.getChildAt(i)
-                if (i >= from || child is SurfaceView) hide(child)
+                if (i >= from || child is SurfaceView || isOutside(canvas, area, group, child)) hide(child)
             }
             try {
                 drawItself(canvas, host)
             } finally {
                 restore(restoreTo)
             }
-            if (contents != null && (plain || !listed || !host.willNotDraw())) contents.copies(host)
-        } else if (group != null) {
-            contents?.copiesChildren(group)
         }
-        if (group != null) for (i in from until end) copyChild(canvas, group, group.getChildAt(i), without!![i], contents)
+        if (group != null) for (i in from until end) copyChild(canvas, area, group, group.getChildAt(i), without!![i], contents)
         canvas.restoreToCount(save)
     }
 
@@ -270,9 +319,14 @@ internal class BackdropCapture {
         }
     }
 
-    /** Which of the first [end] children of [group] have to be drawn without their glass; notes the others' in [contents]. */
+    /**
+     * Which of the first [end] children of [group] have to be drawn without their glass. Notes in [contents] what
+     * those before the first of them refer to; the others are copied, which notes it view by view.
+     */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun withoutGlass(canvas: Canvas, group: ViewGroup, end: Int, plain: Boolean, contents: Contents?): BooleanArray {
+    private fun withoutGlass(
+        canvas: Canvas, area: Rect?, group: ViewGroup, end: Int, plain: Boolean, contents: Contents?
+    ): BooleanArray {
         if (plain) return BooleanArray(end) { holdsGlass(group.getChildAt(it)) }
         val without = BooleanArray(end)
         if (contents == null) return without
@@ -281,13 +335,13 @@ internal class BackdropCapture {
         var sum = contents.paths
         for (i in 0 until end) {
             val child = group.getChildAt(i)
-            if (isOutside(canvas, group, child)) continue
+            if (isOutside(canvas, area, group, child)) continue
             val glass = ArrayList<Contents>().also { collect(child, it) }
-            if (glass.isEmpty()) continue
             found[i] = glass
             paths[i] = glass.sumOf { it.paths }
             sum += paths[i]
         }
+        var from = end
         while (sum > Contents.most) {
             var most = 0
             for (i in 1 until end) if (paths[i] >= paths[most]) most = i
@@ -295,28 +349,24 @@ internal class BackdropCapture {
             without[most] = true
             sum -= paths[most]
             paths[most] = 0
-            found[most] = null
+            found[most]?.let { contents.leavesOut(group.getChildAt(most), it) }
+            from = minOf(from, most)
         }
-        for (glass in found) glass?.forEach { contents.refersTo(it) }
+        for (i in 0 until from) found[i]?.let { contents.refersTo(group.getChildAt(i), it) }
         return without
     }
 
-    /** Whether [child] can't be seen on [canvas]; the framework doesn't draw it then, either. */
+    /** Whether [child] isn't drawn, or can't be seen in [area] or, if that is null, on [canvas]. */
     @Suppress("DEPRECATION")  // the shorter quickReject is from API 30
-    private fun isOutside(canvas: Canvas, parent: ViewGroup, child: View) = parent.clipChildren && child.matrix.isIdentity &&
-        canvas.quickReject(child.left.toFloat(), child.top.toFloat(), child.right.toFloat(), child.bottom.toFloat(), Canvas.EdgeType.AA)
-
-    /** The recordings that referring to [view] leads to. */
-    private fun collect(view: View, into: ArrayList<Contents>) {
-        if (view.visibility != View.VISIBLE) return
-        eachGlass(view) { glass -> glass.recording?.let { into.add(it) } }
-        if (view is ViewGroup) for (i in 0 until view.childCount) collect(view.getChildAt(i), into)
-    }
+    private fun isOutside(canvas: Canvas, area: Rect?, parent: ViewGroup, child: View) = isLeftOut(parent, child) ||
+        if (area != null) isOutside(parent, child, area.left, area.top, area.right, area.bottom)
+        else parent.clipChildren && child.matrix.isIdentity &&
+            canvas.quickReject(child.left.toFloat(), child.top.toFloat(), child.right.toFloat(), child.bottom.toFloat(), Canvas.EdgeType.AA)
 
     /** Draws [child] where the framework would. */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun copyChild(canvas: Canvas, parent: ViewGroup, child: View, plain: Boolean, contents: Contents?) {
-        if (child.visibility != View.VISIBLE || child is SurfaceView || child.alpha == 0f || isOutside(canvas, parent, child)) return
+    private fun copyChild(canvas: Canvas, area: Rect?, parent: ViewGroup, child: View, plain: Boolean, contents: Contents?) {
+        if (child.visibility != View.VISIBLE || child is SurfaceView || child.alpha == 0f || isOutside(canvas, area, parent, child)) return
         val w = child.width.toFloat()
         val h = child.height.toFloat()
         val save = canvas.save()
@@ -324,7 +374,7 @@ internal class BackdropCapture {
         canvas.concat(child.matrix)
         if (child.alpha < 1f) canvas.saveLayerAlpha(0f, 0f, w, h, (child.alpha * 255).roundToInt())
         if (parent.clipChildren) canvas.clipRect(0f, 0f, w, h)
-        drawContent(canvas, child, null, plain, contents, listed = false)
+        drawContent(canvas, child, null, plain, null, contents, listed = false)
         canvas.restoreToCount(save)
     }
 

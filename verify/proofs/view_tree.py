@@ -1,10 +1,17 @@
 """
 Can glass recordings refer to each other in a circle? HWUI follows one until its stack overflows.
 
-Checked for every view tree of up to N views, every choice of which of them are glass and every choice of backdrop
-source, with the rules of BackdropCapture: what one glass's recording refers to. (That it copies more of it when
-there is too much glass only takes references away.) Then with each rule left out in turn, which has to give a
-circle, or the rule would be needless and this check worthless.
+Checked for every view tree of up to N views, every choice of which of them are glass, every choice of backdrop
+source and every choice of views that the window leaves out (hidden, or outside of their parent), with the rules
+of BackdropCapture for what one glass's recording refers to. In each frame, starting from the window's root:
+
+- no node is reached that wasn't brought up to date for this frame. The node of a view that the window leaves out
+  keeps what it held at some earlier time, which can be anything, also views that have moved since;
+- no node leads back to itself.
+
+The first makes what happened before irrelevant, so this holds after any sequence of changes. (That a recording
+copies more when there is too much glass only takes references away.) Then with each rule left out in turn, which
+has to go wrong, or the rule would be needless and this check worthless.
 """
 import itertools
 import sys
@@ -33,76 +40,94 @@ def path(parent, v):
     return out
 
 
-def references(parent, kids, glass, source, me, rules):
-    """The nodes in me's recording. ('view', v): v's own node, ('back', v): the node of its background."""
+def references(up, kids, holds, glass, left_out, drawn, source, me, rules):
+    """The nodes in me's recording ('view', v: v's own node, 'back', v: that of its background), and whether the
+    recording itself keeps them up to date: it is made again when something changes in a source it has copied."""
     out = []
-    up = path(parent, me)
-    if source in up[1:]:
+    shown = lambda v: v not in left_out or "only what is drawn" not in rules
+    if source in up[me][1:]:
         # drawLevel: from the source down to me, each level without the branch I am in ...
-        for i in range(up.index(source), 0, -1):
-            host, branch = up[i], up[i - 1]
+        for i in range(up[me].index(source), 0, -1):
+            host, branch = up[me][i], up[me][i - 1]
             out.append(("back", host))
             for c in kids[host]:
-                if c == branch:
-                    continue
                 if c > branch and "behind only" in rules:  # ... and without what is in front of me
-                    continue
-                out.append(("view", c))
-        return out
-    holds_glass = lambda v: any(v in path(parent, g) for g in glass)
+                    break
+                if c != branch and shown(c):
+                    out.append(("view", c))
+        return out, False
 
     def copy(v):
         """Without any glass: what holds some is copied child by child, the rest referred to."""
         if v not in glass or "no glass background" not in rules:
             out.append(("back", v))
         for c in kids[v]:
-            copy(c) if holds_glass(c) else out.append(("view", c))
-    if source > me and "plain when in front" in rules:
+            if shown(c):
+                copy(c) if holds[c] else out.append(("view", c))
+    if (source > me and "plain when in front" in rules) or (source not in drawn and "plain when not drawn" in rules):
         copy(source)
-        return out
-    return [("back", source)] + [("view", c) for c in kids[source]]
+        return out, True
+    return [("back", source)] + [("view", c) for c in kids[source] if shown(c)], False
 
 
-def circle(parent, glass, sources, rules):
-    n = len(parent)
-    kids = [[c for c in range(n) if parent[c] == v] for v in range(n)]
-    edges = {}
-    for v in range(n):
-        edges["view", v] = [("back", v)] + [("view", c) for c in kids[v]]
-        edges["back", v] = references(parent, kids, glass, sources[v], v, rules) if v in glass else []
+def wrong(n, up, kids, holds, glass, sources, left_out, rules):
+    drawn = {v for v in range(n) if not left_out.intersection(up[v])}
+    kept = set()  # up to date without the window
+
+    def below(x):
+        kind, v = x
+        if kind == "view":
+            return [("back", v)] + [("view", c) for c in kids[v] if c not in left_out]
+        if v not in glass:
+            return []
+        refs, own = references(up, kids, holds, glass, left_out, drawn, sources[v], v, rules)
+        if own:
+            for kind, r in refs:
+                kept.update(d for d in range(n) if (d == r if kind == "back" else r in up[d]))
+        return refs
     state = {}
 
     def visit(x):
         state[x] = 1
-        for y in edges[x]:
-            if state.get(y) == 1 or (y not in state and visit(y)):
-                return True
+        if x[1] not in drawn and x[1] not in kept:
+            return "old node"
+        for y in below(x):
+            if state.get(y) == 1:
+                return "circle"
+            if y not in state:
+                found = visit(y)
+                if found:
+                    return found
         state[x] = 2
-        return False
-    return any(x not in state and visit(x) for x in edges)
+    return visit(("view", 0))
 
 
 def search(rules, n):
     count = 0
     for size in range(2, n + 1):
+        subsets = [frozenset(s) for r in range(size) for s in itertools.combinations(range(1, size), r)]
         for parent in trees(size):
-            for r in range(1, size):
-                for glass in itertools.combinations(range(1, size), r):
-                    for chosen in itertools.product(range(size), repeat=r):
+            up = [path(parent, v) for v in range(size)]
+            kids = [[c for c in range(size) if parent[c] == v] for v in range(size)]
+            for glass in subsets[1:]:
+                holds = [any(v in up[g] for g in glass) for v in range(size)]
+                for chosen in itertools.product(range(size), repeat=len(glass)):
+                    # Glass that names its own view as its source takes the parent
+                    sources = {g: parent[g] if s == g and "not itself" in rules else s for g, s in zip(sorted(glass), chosen)}
+                    for left_out in subsets:
                         count += 1
-                        # Glass that names its own view as its source takes the parent
-                        sources = {g: parent[g] if s == g and "not itself" in rules else s for g, s in zip(glass, chosen)}
-                        if circle(parent, set(glass), sources, rules):
-                            return count, (parent, sources)
+                        what = wrong(size, up, kids, holds, glass, sources, left_out, rules)
+                        if what:
+                            return count, (what, parent, sources, set(left_out))
     return count, None
 
 
-RULES = {"behind only", "plain when in front", "no glass background", "not itself"}
+RULES = {"behind only", "plain when in front", "plain when not drawn", "only what is drawn", "no glass background", "not itself"}
 count, found = search(RULES, N)
-print("REFUTED" if found else "proved ", f"no recordings form a circle, in all {count} trees of up to {N} views", found or "")
+print("REFUTED" if found else "proved ", f"no circle and no old node in any frame, in all {count} cases of up to {N} views", found or "")
 failed = found is not None
 for rule in sorted(RULES):
-    count, found = search(RULES - {rule}, min(N, 5))
-    print("refuted" if found else "UNEXPECTED", f"without '{rule}':", f"parents {found[0]}, glass and its source {found[1]}" if found else "no circle")
+    count, found = search(RULES - {rule}, N)
+    print("refuted" if found else "UNEXPECTED", f"without '{rule}':", "{}; parents {}, glass and its source {}, left out {}".format(*found) if found else "nothing went wrong")
     failed |= found is None
 sys.exit(failed)

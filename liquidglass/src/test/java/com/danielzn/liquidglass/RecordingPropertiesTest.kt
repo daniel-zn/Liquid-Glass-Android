@@ -1,9 +1,17 @@
 package com.danielzn.liquidglass
 
+import android.app.Dialog
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.StateListDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import org.junit.After
@@ -13,6 +21,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import kotlin.random.Random
 
@@ -57,10 +66,7 @@ class RecordingPropertiesTest {
             val s = Stage(120, 120)
             repeat(60) { addGlass(s, kind, it) }
             s.shot()
-            // And glass that comes later, at the back or within what is already there
-            val places = all(s.root).filter { it is FrameLayout && it !is LiquidGlassView }
-            repeat(6) { addGlass(s, kind, it * 5, places[it * 7 % places.size] as ViewGroup); s.shot() }
-            repeat(4) { s.shot() }
+            s.shot()
             val paths = recordings(s).map { it.paths }
             assertTrue("$kind: ${paths.size}", paths.size >= 60)
             assertTrue("$kind: $paths", paths.all { it <= 2 * Contents.most })
@@ -68,7 +74,72 @@ class RecordingPropertiesTest {
         }
     }
 
+    /** The same, however the glass gets there: behind what is already recorded, one by one or all at once. */
+    @Test(timeout = 60_000)
+    fun glassThatComesLaterCountsAsWell() {
+        for (kind in listOf("lens", "edge", "drawable", "panel")) for (how in 0..3) {
+            val s = Stage(120, 120)
+            val boxes = List(40) { s.add(FrameLayout(s.activity), 0, 0, 100, 100) }
+            if (how == 3) boxes.forEachIndexed { i, box -> addGlass(s, kind, i, box); box.visibility = View.INVISIBLE }
+            s.shot()
+            for (i in 39 downTo 0) {  // from the front to the back
+                when (how) {
+                    0, 1 -> addGlass(s, kind, i, boxes[i])
+                    2 -> if (i % 2 == 0) { addGlass(s, kind, i, boxes[i + 1]); addGlass(s, kind, i, boxes[i]) }
+                    else -> boxes[i].visibility = View.VISIBLE
+                }
+                if (how != 1) s.shot()  // no frame may take for ever, also not the first one with new glass
+            }
+            repeat(3) { s.shot() }
+            val paths = recordings(s).map { it.paths }
+            assertTrue("$kind, way $how: $paths", paths.size >= 40 && paths.all { it <= 2 * Contents.most })
+            assertEquals("$kind, way $how: and then it rests", 0, records { s.shot(); s.shot() })
+        }
+    }
+
+    private fun drawWindow(window: Window) {
+        val b = Bitmap.createBitmap(window.decorView.width, window.decorView.height, Bitmap.Config.ARGB_8888)
+        PixelCopy.request(window, b, { }, Handler(Looper.getMainLooper()))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
     private fun records(body: () -> Unit): Int { val n = GlassStats.lensRecords; body(); return (GlassStats.lensRecords - n).toInt() }
+
+    private fun glassOf(s: Stage, kind: Int, source: ViewGroup): View = when (kind) {
+        0 -> LiquidGlassView(s.activity).apply { backdropSource = source }
+        1 -> LiquidGlassView(s.activity).apply { backdropSource = source; debugApiLevelCap = 31; enableChromaticAberration = false }
+        2 -> FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f, GlassLook(blurRadius = 4f)).apply { backdropSource = source } }
+        else -> ScrollEdgeBlurView(s.activity)
+    }
+
+    /**
+     * Was: a recording leaves out what doesn't touch it, and a view that came there later (a list's row, scrolled
+     * under a bar) stayed out until some view was added, removed or hidden.
+     */
+    @Test
+    fun glassShowsWhatEntersItsArea() {
+        for (inside in listOf(false, true)) for (kind in 0..3) for (way in 0..3) {
+            if (kind == 3 && !inside) continue
+            val s = Stage()
+            val source = s.add(FrameLayout(s.activity).apply { setBackgroundColor(Color.RED) }, 0, 0, 300, 500)
+            val row = s.add(View(s.activity).apply { setBackgroundColor(Color.GREEN) }, 0, 360, 300, 130, source)
+            s.add(glassOf(s, kind, source), 50, 50, 150, 100, if (inside) source else s.root)
+            fun isGreen() = s.shot()[125, 60].let { Color.green(it) > 150 && Color.red(it) < 100 }
+            assertTrue(!isGreen())
+            for (there in listOf(true, false)) {
+                val by = if (there) -320 else 320
+                when (way) {
+                    0 -> row.offsetTopAndBottom(by)
+                    1 -> row.translationY += by
+                    2 -> { row.layoutParams = (row.layoutParams as FrameLayout.LayoutParams).apply { topMargin += by } }
+                    else -> { row.top += by; row.bottom += by }
+                }
+                repeat(2) { s.shot() }
+                assertEquals("kind $kind, way $way, inside $inside", there, isGreen())
+            }
+            Stage.closeLast()
+        }
+    }
 
     private class Painted(s: Stage, var color: Int, val children: Boolean) : FrameLayout(s.activity) {
         init { setWillNotDraw(false) }
@@ -83,12 +154,7 @@ class RecordingPropertiesTest {
             val source = Painted(s, Color.RED, inside)
             s.add(source, 0, 0, 300, 300)
             if (inside) s.add(View(s.activity), 0, 0, 10, 10, source)
-            val glass: View = when (kind) {
-                0 -> LiquidGlassView(s.activity).apply { backdropSource = source }
-                1 -> LiquidGlassView(s.activity).apply { backdropSource = source; debugApiLevelCap = 31; enableChromaticAberration = false }
-                2 -> FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f, GlassLook(blurRadius = 4f)).apply { backdropSource = source } }
-                else -> ScrollEdgeBlurView(s.activity)
-            }
+            val glass = glassOf(s, kind, source)
             s.add(glass, 50, 50, 150, 150, if (kind == 3 || inside) source else s.root)
             fun isGreen(c: Int) = Color.green(c) > 150 && Color.red(c) < 100
             val y = if (kind == 3) 55 else 125
@@ -109,6 +175,117 @@ class RecordingPropertiesTest {
         }
     }
 
+    /**
+     * Was: HWUI empties the nodes of what isn't in the picture for one frame, but the recording was thought to be
+     * still there: glass whose drawable was taken away and given back (a selector: every loss of focus) was empty.
+     */
+    @Test
+    fun glassLooksTheSameWhenItIsBack() {
+        for (kind in 0..5) for (way in 0..5) {
+            val s = Stage()
+            fun drawable() = LiquidGlassDrawable(10f, GlassLook(blurRadius = 4f)).apply { backdropSource = s.root; tracksPosition = kind == 2 }
+            val focused = intArrayOf(android.R.attr.state_selected)
+            val group = s.add(FrameLayout(s.activity), 20, 20, 260, 260)
+            val glass = when (kind) {
+                0, 1, 2, 3 -> glassOf(s, kind, s.root)
+                4 -> FrameLayout(s.activity).apply { background = drawable().also { it.setLook(GlassLook(blurRadius = 4f, convex = true)) } }
+                else -> FrameLayout(s.activity).apply {  // controls that share the backdrop of a panel
+                    background = drawable()
+                    addView(LiquidGlassView(s.activity).apply { backdropSource = s.root }, FrameLayout.LayoutParams(60, 60))
+                }
+            }
+            s.add(glass, 30, 30, 150, 150, group)
+            if (way == 5 && glass.background is LiquidGlassDrawable) glass.background = StateListDrawable().apply {
+                addState(focused, ColorDrawable(Color.RED))
+                addState(intArrayOf(), drawable())
+            }
+            s.shot()
+            val before = s.shot()
+            val drawn = glass.background
+            fun away(yes: Boolean) = when (way) {
+                0 -> glass.visibility = if (yes) View.INVISIBLE else View.VISIBLE
+                1 -> group.visibility = if (yes) View.GONE else View.VISIBLE
+                2 -> if (yes) group.removeView(glass) else group.addView(glass)
+                3 -> glass.background = if (yes) null else drawn
+                4 -> glass.offsetLeftAndRight(if (yes) 400 else -400).also { group.invalidate() }
+                else -> glass.isSelected = yes
+            }
+            if (kind in listOf(0, 1, 3) && (way == 3 || way == 5)) continue  // has no background
+            for (frames in 1..2) {
+                away(true)
+                repeat(frames) { s.shot() }
+                away(false)
+                s.shot()
+                assertEquals("kind $kind, way $way", 0, before.difference(s.shot()))
+            }
+            Stage.closeLast()
+        }
+    }
+
+    /**
+     * Was: with enableDynamicBackground, which every screen is told to set, the window drew all glass again at every
+     * frame of the display for ever. Now it draws when something changes, and that has to be everything.
+     */
+    @Test
+    fun glassFollowsEveryChangeAndLetsTheWindowRest() {
+        for (cap in listOf(Int.MAX_VALUE, 31, 28)) for (elsewhere in listOf(false, true)) {
+            val s = Stage()
+            val source = s.add(FrameLayout(s.activity), 0, 0, 300, 400)
+            val content = s.add(Painted(s, Color.RED, false), 0, 0, 600, 800, source)
+            val glass = LiquidGlassView(s.activity).apply {
+                debugApiLevelCap = cap; enableChromaticAberration = false; blurAmount = 0f
+                enableDynamicBackground = true
+                backdropSource = source
+            }
+            val box = FrameLayout(s.activity)
+            box.addView(glass, FrameLayout.LayoutParams(100, 100))
+            val dialog = if (elsewhere) Dialog(s.activity, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen).apply {
+                setContentView(FrameLayout(context).apply { addView(box, FrameLayout.LayoutParams(200, 200)) }); show()
+            } else null
+            if (dialog == null) s.add(box, 20, 20, 200, 200)
+            // Nothing draws by itself here: what is scheduled is drawn, and what that schedules is drawn in the next frame
+            val scheduled = BooleanArray(2)
+            s.root.viewTreeObserver.addOnPreDrawListener { scheduled[0] = true; true }
+            box.viewTreeObserver.addOnPreDrawListener { scheduled[1] = true; true }
+            fun draws(frames: Int): Int {
+                var n = 0
+                repeat(frames) {
+                    scheduled.fill(false)
+                    s.frame()
+                    if (scheduled[0]) s.shot()
+                    if (scheduled[1]) { n++; if (dialog != null) drawWindow(dialog.window!!) }
+                }
+                return n
+            }
+            s.shot()
+            if (dialog != null) drawWindow(dialog.window!!)
+            val what = "cap $cap, in another window $elsewhere"
+            fun settles(change: String) {
+                draws(5)
+                assertEquals("$what, after $change: frames drawn in a second at rest", 0, draws(60))
+            }
+            settles("nothing")
+            fun follows(change: String, body: () -> Unit) {
+                body()
+                assertTrue("$what: $change was not noticed", draws(3) > 0)
+                settles(change)
+            }
+            follows("new content") { content.color = Color.GREEN; content.invalidate() }
+            follows("a scrolled source") { source.scrollBy(0, 30) }
+            follows("a view moved in the source") { content.translationX = -20f }
+            follows("the glass moved") { box.translationY = 40f }
+            follows("the glass laid out elsewhere") { glass.offsetLeftAndRight(10) }
+            if (dialog == null) {
+                assertTrue("$what: " + "%08x".format(s.shot()[70, 110]), s.shot()[70, 110].let { Color.green(it) > 150 && Color.red(it) < 100 })
+                Painted(s, Color.RED, false).let { s.add(it, 0, 0, 600, 800, source) }
+                draws(3)
+                assertTrue("$what: a new view", s.shot()[70, 110].let { Color.red(it) > 150 && Color.green(it) < 100 })
+            }
+            dialog?.dismiss()
+            Stage.closeLast()
+        }
+    }
+
     /** The source's own background, which the recording refers to by its node, may be replaced by another. */
     @Test
     fun glassFollowsTheSourcesBackground() {
@@ -117,7 +294,7 @@ class RecordingPropertiesTest {
             val source = s.add(FrameLayout(s.activity).apply { setBackgroundColor(Color.RED) }, 0, 0, 300, 300)
             s.add(LiquidGlassView(s.activity).apply { backdropSource = source }, 50, 50, 150, 150, if (inside) source else s.root)
             s.shot()
-            source.background = android.graphics.drawable.ColorDrawable(Color.GREEN)
+            source.background = ColorDrawable(Color.GREEN)
             s.shot()
             assertTrue("inside $inside", Color.green(s.shot()[125, 125]) > 150)
         }

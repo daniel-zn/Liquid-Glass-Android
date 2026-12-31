@@ -11,7 +11,13 @@ internal class Contents {
     private val copied = ArrayList<View>()
     private val muted = ArrayList<ViewGroup>()
     private var mutedChildren = 0
-    private val glass = ArrayList<Contents>()
+
+    private val views = ArrayList<View>()  // referred to; glass can come to them later
+    private val without = ArrayList<View>()  // their glass would have been too much
+    private val own = ArrayList<Contents>()
+    private val glass = ArrayList<Contents>()  // in all of the views
+    private val leftOut = ArrayList<Contents>()
+    private var countedAt = -1
     private var pathsThen = 1
 
     /**
@@ -21,25 +27,69 @@ internal class Contents {
     var paths = 1
         private set
 
-    /**
-     * Whether it has to be made again: something copied is about to be drawn anew, or the glass it refers to
-     * refers to so much more by now that this one is over the limit.
-     */
+    /** There is glass behind this one that wasn't drawn yet: it has to be drawn, too, to [settle] that. */
+    var isUnsure = false
+        private set
+
+    /** Whether it has to be made again: something copied is about to be drawn anew, or its glass is [outOfBounds]. */
     fun changed(): Boolean {
         for (i in copied.indices) if (copied[i].isDirty) return true
         if (muted.size > 0 && childrenOfMuted() != mutedChildren) return true
-        var n = 1
-        for (i in glass.indices) n = (n + glass[i].paths).coerceAtMost(1 shl 20)
-        paths = n
-        return n > most && n > pathsThen
+        return outOfBounds()
+    }
+
+    /**
+     * Whether the glass it refers to refers to so much more by now that this is too much, or to so much less that
+     * nothing has to be left out any more.
+     */
+    private fun outOfBounds(): Boolean {
+        count()
+        val n = paths
+        return if (n > most) n > pathsThen else leftOut.size > 0 && leftOut.sumPaths(n) <= most
+    }
+
+    private fun count() {
+        if (countedAt != glassCame || isUnsure) {
+            countedAt = glassCame
+            glass.clear()
+            leftOut.clear()
+            isUnsure = false
+            for (i in views.indices) if (!BackdropCapture.collect(views[i], glass)) isUnsure = true
+            for (i in without.indices) BackdropCapture.collect(without[i], leftOut)
+            // What that glass refers to first
+            for (i in glass.indices) if (glass[i].countedAt != glassCame) glass[i].count()
+            for (i in leftOut.indices) if (leftOut[i].countedAt != glassCame) leftOut[i].count()
+            for (i in own.indices) if (own[i].countedAt != glassCame) own[i].count()
+        }
+        paths = own.sumPaths(glass.sumPaths(1))
+    }
+
+    /** Asked when all that lies behind this glass has been drawn: whether its recording has to be made again. */
+    fun settle(): Boolean {
+        if (!isUnsure) return false
+        val again = outOfBounds()
+        isUnsure = false  // what has no recording now will not have one
+        return again
+    }
+
+    private fun List<Contents>.sumPaths(start: Int): Int {
+        var n = start
+        for (i in indices) n = (n + get(i).paths).coerceAtMost(1 shl 20)
+        return n
     }
 
     fun clear() {
         copied.clear()
         muted.clear()
+        views.clear()
+        without.clear()
+        own.clear()
         glass.clear()
+        leftOut.clear()
         paths = 1
         pathsThen = 1
+        isUnsure = false
+        countedAt = glassCame
     }
 
     /** [view] was drawn into it. */
@@ -47,16 +97,31 @@ internal class Contents {
         copied.add(view)
     }
 
-    /** Only the children of [view] were drawn into it, one by one. */
+    /** The children of [view], but not itself, were drawn into it one by one. */
     fun copiesChildren(view: ViewGroup) {
         muted.add(view)
         mutedChildren = childrenOfMuted()
     }
 
+    /** It refers to [view], in which there is now this much [glass]. */
+    fun refersTo(view: View, glass: List<Contents>?) {
+        views.add(view)
+        if (glass == null) return
+        this.glass.addAll(glass)
+        paths = glass.sumPaths(paths)
+        pathsThen = paths
+    }
+
     fun refersTo(other: Contents) {
-        glass.add(other)
+        own.add(other)
         paths += other.paths
         pathsThen = paths
+    }
+
+    /** It would refer to [view] if there weren't too much [glass] in it. */
+    fun leavesOut(view: View, glass: List<Contents>) {
+        without.add(view)
+        leftOut.addAll(glass)
     }
 
     /** For glass that shows a recording it shares with others: what goes for that one goes for this. */
@@ -65,9 +130,14 @@ internal class Contents {
         copied.addAll(other.copied)
         muted.addAll(other.muted)
         mutedChildren = other.mutedChildren
+        views.addAll(other.views)
+        without.addAll(other.without)
+        own.addAll(other.own)
         glass.addAll(other.glass)
+        leftOut.addAll(other.leftOut)
         paths = other.paths
         pathsThen = other.pathsThen
+        countedAt = other.countedAt
     }
 
     // Drawing them would clear their dirty flag, which nothing else might do; this sees what matters of them
@@ -90,6 +160,13 @@ internal class Contents {
     companion object {
         /** The most [paths] by choice. Five panes, each over all the others, are still shown exactly. */
         @JvmField var most = 32
+
+        private var glassCame = 0
+
+        /** Some glass was shown, hidden or drawn for the first time. */
+        fun glassCameOrWent() {
+            glassCame++
+        }
     }
 }
 

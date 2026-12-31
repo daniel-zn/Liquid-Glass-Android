@@ -127,6 +127,11 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
         boundScrollView = null
     }
 
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        Contents.glassCameOrWent()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         watch.start(this)
@@ -155,7 +160,7 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (surface.glassCapturing) return
-        watch.onDrawn()
+        watch.onDrawn(parent as? View)
         blurred = false
         if (width <= 0 || height <= 0) return
 

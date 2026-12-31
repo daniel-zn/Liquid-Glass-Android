@@ -392,7 +392,6 @@ internal class GlassLensRenderer {
     private val sampleY = FloatArray(2)
     private val range = FloatArray(2)
 
-    private var layered = false  // layerNode refers to renderNode
 
     /** AGSL 编译失败（个别设备驱动问题）时为 false，调用方应回退旧管线 */
     val isAvailable: Boolean
@@ -435,8 +434,7 @@ internal class GlassLensRenderer {
         // Outward samples (the convex lip) have to see past the view, and a RuntimeShader only
         // reads inside its output. Drawing the lens into layerNode makes that output the whole
         // recording, margin included.
-        if (params.outward && (!layered || layerNode.width != w || layerNode.height != h)) {
-            layered = true
+        if (params.outward && (!layerNode.hasDisplayList() || layerNode.width != w || layerNode.height != h)) {
             layerNode.setPosition(0, 0, w, h)
             layerNode.record(w, h) { it.drawRenderNode(renderNode) }
         }
@@ -557,7 +555,6 @@ internal class GlassLensRenderer {
     fun release() {
         backdrop.release()
         layerNode.discardDisplayList()
-        layered = false
         shader = null
         lastParams = null
     }

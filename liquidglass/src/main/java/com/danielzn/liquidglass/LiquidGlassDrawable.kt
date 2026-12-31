@@ -292,6 +292,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
     /** Hidden with its host, by its container (a StateListDrawable switching to the focused look), or replaced: nothing is copied for it. */
     override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
         val changed = super.setVisible(visible, restart)
+        Contents.glassCameOrWent()
         if (!visible) {
             join(null)
             if (Build.VERSION.SDK_INT >= 33) (backdropUnderlay as? GlassRimOverlay)?.remove(this)

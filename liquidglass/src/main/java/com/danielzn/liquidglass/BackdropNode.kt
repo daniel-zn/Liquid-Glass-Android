@@ -1,6 +1,7 @@
 package com.danielzn.liquidglass
 
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
@@ -32,8 +33,10 @@ internal class BackdropNode {
     val offset = IntArray(2)
 
     private val snapshot = SourceSnapshot()
+    private val area = Rect()  // what is recorded, in pixels of the source
     val contents = Contents()
     private var stale = false
+    private var wasStale = false  // before the recording under way
     private var recorded = false
     private val lastOffset = IntArray(2)
     private var lastWidth = 0
@@ -51,7 +54,7 @@ internal class BackdropNode {
     fun sourceChanged(source: View, glass: View): Boolean {
         if (!recorded || source !== lastSource) return false
         if (contents.changed()) stale = true
-        return stale || snapshot.differs(source, glass)
+        return stale || contents.isUnsure || snapshot.differs(source, glass)
     }
 
     fun locate(hostView: View, source: View, x: Int, y: Int) {
@@ -74,14 +77,25 @@ internal class BackdropNode {
         val underlay = surface.glassUnderlay
         val underlayVersion = underlay?.underlayVersion ?: 0
         val version = surface.glassBackdropVersion
+        if (contents.settle()) stale = true
+        if (!recorded) Contents.glassCameOrWent()
         asked = version != lastVersion || stale
-        val views = snapshot.update(source, hostView)
-        if (recorded && !views && !asked && source === lastSource &&
+        val w = width + 2 * margin
+        val h = height + 2 * margin
+        val sw = ceil(w * scale).toInt().coerceAtLeast(1)
+        val sh = ceil(h * scale).toInt().coerceAtLeast(1)
+        area.set(0, 0, (sw / scale).toInt(), (sh / scale).toInt())
+        area.offset(offset[0] - margin, offset[1] - margin)
+        val views = snapshot.update(source, hostView, area)
+        // HWUI empties the nodes of what is not in the picture for a frame (hidden, a selector's other state)
+        val there = recorded && node.hasDisplayList() && (scale >= 1f || blurNode.hasDisplayList())
+        if (there && !views && !asked && source === lastSource &&
             offset[0] == lastOffset[0] && offset[1] == lastOffset[1] &&
             width == lastWidth && height == lastHeight && margin == lastMargin && scale == lastScale &&
             underlay === lastUnderlay && underlayVersion == lastUnderlayVersion
         ) return false
         recorded = true
+        wasStale = stale
         stale = false
         lastSource = source
         lastOffset[0] = offset[0]
@@ -94,11 +108,7 @@ internal class BackdropNode {
         lastUnderlayVersion = underlayVersion
         lastVersion = version
 
-        val w = width + 2 * margin
-        val h = height + 2 * margin
         if (scale < 1f) {
-            val sw = ceil(w * scale).toInt().coerceAtLeast(1)
-            val sh = ceil(h * scale).toInt().coerceAtLeast(1)
             blurNode.setPosition(0, 0, sw, sh)
             blurNode.record(sw, sh) {
                 it.scale(scale, scale)
@@ -137,7 +147,7 @@ internal class BackdropNode {
         canvas.translate((margin - offset[0]).toFloat(), (margin - offset[1]).toFloat())
         val panel = SharedBackdrop.anchorFor(hostView, source)
         if (panel != null) {
-            val shared = SharedBackdrop.get(source, panel, surface.glassUnderlay, asked, if (scale < 1f) scale else 0.5f)
+            val shared = SharedBackdrop.get(source, panel, surface.glassUnderlay, asked, wasStale, if (scale < 1f) scale else 0.5f)
             contents.share(shared.contents)
             canvas.scale(1f / shared.scale, 1f / shared.scale)
             canvas.drawRenderNode(shared.node)
@@ -148,7 +158,7 @@ internal class BackdropNode {
         // 硬件画布上父视图绘制子视图不走 View.draw，glassCapturing 拦不住
         // 自己；跳过自身、以及跨层级祖先的重入/成环处理都在 BackdropCapture 里
         try {
-            capture.draw(canvas, source, hostView, surface.glassUnderlay, contents)
+            capture.draw(canvas, source, hostView, surface.glassUnderlay, area, contents)
         } finally {
             surface.glassCapturing = false
         }

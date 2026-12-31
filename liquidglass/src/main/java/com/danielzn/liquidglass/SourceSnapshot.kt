@@ -1,5 +1,6 @@
 package com.danielzn.liquidglass
 
+import android.graphics.Rect
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -7,16 +8,20 @@ import android.view.ViewGroup
 /**
  * What a recording of a backdrop source for one glass is made of, so that it is made again only when that
  * changes: at every level from the source down to the glass the size, the scroll position, and which children
- * are drawn. What the children themselves show is not part of it, the recording refers to them.
+ * are drawn in the recorded area. What the children themselves show is not part of it, the recording refers to them.
  */
 internal class SourceSnapshot(private val places: Boolean = true) {
     private var then = IntArray(32)
     private var now = IntArray(32)
     private var size = 0
     private var last = -1
+    private val area = Rect()
+    private val sourceLocation = IntArray(2)
+    private val hostLocation = IntArray(2)
 
-    /** Takes a new snapshot; whether it differs from the last one. */
-    fun update(source: View, glass: View): Boolean {
+    /** Takes a new snapshot of [area] (in pixels of [source]); whether it differs from the last one. */
+    fun update(source: View, glass: View, area: Rect): Boolean {
+        this.area.set(area)
         take(source, glass)
         var same = size == last
         var i = 0
@@ -47,6 +52,7 @@ internal class SourceSnapshot(private val places: Boolean = true) {
 
     private fun take(source: View, glass: View) {
         size = 0
+        source.getLocationOnScreen(sourceLocation)
         var branch: View = glass
         var host = glass.parent
         while (host is View && branch !== source) {
@@ -81,10 +87,15 @@ internal class SourceSnapshot(private val places: Boolean = true) {
             }
         }
         if (host !is ViewGroup) return
+        host.getLocationOnScreen(hostLocation)
+        val left = area.left + sourceLocation[0] - hostLocation[0]
+        val top = area.top + sourceLocation[1] - hostLocation[1]
         for (i in 0 until host.childCount) {
             val child = host.getChildAt(i)
             if (child === branch) return  // what follows is in front of the glass
-            if (child.visibility != View.VISIBLE || child is SurfaceView) continue
+            if (child.visibility != View.VISIBLE || child is SurfaceView || BackdropCapture.isLeftOut(host, child) ||
+                BackdropCapture.isOutside(host, child, left, top, left + area.width(), top + area.height())
+            ) continue
             add(System.identityHashCode(child))
         }
     }

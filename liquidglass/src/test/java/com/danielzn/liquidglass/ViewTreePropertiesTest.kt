@@ -1,5 +1,6 @@
 package com.danielzn.liquidglass
 
+import android.graphics.Color
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.View
@@ -29,8 +30,11 @@ class ViewTreePropertiesTest {
         Stage.closeLast()
     }
 
+    /** Whether all glass has to follow what moves, itself included. */
+    private var followed = false
+
     private fun drawable(random: Random, source: View?) =
-        LiquidGlassDrawable(10f, GlassLook(blurRadius = random.nextInt(12).toFloat())).apply { backdropSource = source; tracksPosition = random.nextInt(4) > 0 }
+        LiquidGlassDrawable(10f, GlassLook(blurRadius = random.nextInt(12).toFloat())).apply { backdropSource = source; tracksPosition = random.nextInt(4) > 0 || followed }
 
     private fun glass(s: Stage, random: Random, source: View?): View = when (random.nextInt(8)) {
         0, 1 -> LiquidGlassView(s.activity).apply { backdropSource = source }
@@ -47,7 +51,7 @@ class ViewTreePropertiesTest {
         val views = all(s.root).filter { it !== s.root && it !== s.backdrop }
         val v = views[random.nextInt(views.size)]
         val name = "${v.javaClass.simpleName}#${views.indexOf(v)}"
-        return name + when (random.nextInt(if (fades) 9 else 7)) {
+        return name + when (random.nextInt(if (fades) 10 else 8)) {
             0, 1 -> { v.bringToFront(); v.invalidate(); " to front" }
             2 -> {
                 val to = containers[random.nextInt(containers.size)]
@@ -60,7 +64,8 @@ class ViewTreePropertiesTest {
             4 -> { val b = v.background; v.background = null; s.shot(); v.background = b; " background again" }
             5 -> { v.translationX = random.nextInt(-30, 30).toFloat(); " moved" }
             6 -> { v.invalidate(); " redrawn" }
-            7 -> { v.alpha = if (v.alpha < 1f) 1f else random.nextFloat(); " fades" }
+            7 -> { v.offsetLeftAndRight(if (v.left > 100) -200 else 200); v.invalidate(); " laid out at ${v.left}" }
+            8 -> { v.alpha = if (v.alpha < 1f) 1f else random.nextFloat(); " fades" }
             else -> { v.elevation = random.nextInt(3).toFloat(); " raised" }
         }
     }
@@ -97,6 +102,35 @@ class ViewTreePropertiesTest {
         }
     }
 
+    /**
+     * Was: the window doesn't draw what lies outside of its parent, but glass near it recorded it. When a view then
+     * moved from there onto that glass, the old node still held it, and the process crashed.
+     */
+    @Test
+    fun whatTheWindowDoesNotDrawIsNotRecorded() {
+        for (cap in listOf(0, 31)) for (later in listOf(false, true)) {
+            val s = Stage(240, 300)
+            val box = s.add(FrameLayout(s.activity), 90, 60, 140, 200)
+            val outside = s.add(FrameLayout(s.activity).apply { setBackgroundColor(Color.RED) }, if (later) 5 else -75, 0, 70, 200, box)
+            fun glass() = LiquidGlassView(s.activity).apply {
+                backdropSource = box
+                if (cap > 0) { debugApiLevelCap = cap; enableChromaticAberration = false }
+            }
+            val moving = s.add(glass(), 0, 20, 60, 60, outside)
+            val panel = s.add(glass(), -30, 10, 140, 140, box)
+            s.shot()
+            if (later) { outside.offsetLeftAndRight(-80); s.shot() }
+            outside.removeView(moving)
+            s.add(moving, 40, 20, 60, 60, panel)
+            repeat(2) { s.shot() }
+            val shown = s.shot()
+            repeat(2) { all(s.root).forEach { it.invalidate() }; s.shot() }
+            val off = shown.difference(s.shot())
+            assertTrue("cap $cap, later $later: off by $off", off <= 2)
+            Stage.closeLast()
+        }
+    }
+
     /** Was: two glass views, the one behind brought to the front and pressed: the process crashed. */
     @Test
     fun noChangeOfTheTreeMakesRecordingsFormACircle() {
@@ -119,13 +153,14 @@ class ViewTreePropertiesTest {
         for (seed in 100 until 125) {
             val random = Random(seed)
             val s = Stage(240, 300)
-            Contents.most = if (seed % 2 == 0) 3 else 32  // little enough for much to be copied
+            Contents.most = if (seed % 2 == 0) 1 else 32  // all of it copied, or none
+            followed = true
             val containers = tree(s, random, sourcesAnywhere = false)
             s.shot()
             val log = ArrayList<String>()
             repeat(6) {
                 log += change(s, random, containers, fades = false)
-                repeat(3) { s.shot() }
+                repeat(4) { s.root.invalidate(); s.shot() }  // the root alone: the glass has to notice by itself
                 val shown = s.shot()
                 repeat(3) { all(s.root).forEach { v -> v.invalidate() }; s.shot() }
                 val off = shown.difference(s.shot())

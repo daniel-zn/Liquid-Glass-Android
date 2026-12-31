@@ -489,8 +489,8 @@ open class LiquidGlassView @JvmOverloads constructor(
      *   会被单独补画在最后（见 [BackdropCapture]）：同层里排在它之后的兄弟视图
      *   会被它盖住，分支上的容器带缩放/旋转时其内容不跟着变换
      * - 玻璃超出 source 边界的部分捕获为透明，需要自行保证覆盖关系
-     * - source 所在的树滚动时会自动触发重绘（见 [backdropScrollListener]）；
-     *   内容以其它方式变化（动画等）需要自行 [invalidate] 或开 [enableDynamicBackground]
+     * - API 31+ 上，玻璃会自动跟随同一 window 里 source 的任何变化；source 在别的 window，
+     *   或 API 31 以下，需要开 [enableDynamicBackground]（滚动除外，见 [backdropScrollListener]）
      * - 背景（含默认的父容器）里有 WebView 时，要给它 `setLayerType(LAYER_TYPE_HARDWARE, null)`：
      *   否则它的绘制 functor 一帧被执行两次（窗口里、玻璃离屏层里各一次），视口和变换不同，
      *   Chromium 每次都重新请求重绘，静止页面也会每帧 onDraw
@@ -513,7 +513,19 @@ open class LiquidGlassView @JvmOverloads constructor(
     private var pendingBackdropSourceId = 0
 
     /** source 所在的树滚动时重绘玻璃（背景内容变了，折射结果必须跟着变） */
-    private val backdropScrollListener = ViewTreeObserver.OnScrollChangedListener { invalidate() }
+    private val backdropScrollListener = ViewTreeObserver.OnScrollChangedListener {
+        if (behind == null || isBackdropElsewhere) invalidate()  // else [watch] sees what it changes
+    }
+
+    /** Another window draws without this one. */
+    private val isBackdropElsewhere get() = backdropSource?.let { it.rootView !== rootView } == true
+    private val otherWindowListener = ViewTreeObserver.OnPreDrawListener {
+        if (backdropSource?.isDirty == true && isBackdropElsewhere) {
+            luminanceMeter?.onWindowDrawn()
+            if (enableDynamicBackground) invalidate()
+        }
+        true
+    }
     private var registeredBackdropObserver: ViewTreeObserver? = null
 
     /**
@@ -557,30 +569,40 @@ open class LiquidGlassView @JvmOverloads constructor(
 
     private fun registerBackdropScrollListener() {
         val source = backdropSource ?: return
-        if (registeredBackdropObserver != null) return
+        if (registeredBackdropObserver?.isAlive == true) return
         if (!source.isAttachedToWindow) return
         val observer = source.viewTreeObserver
         if (!observer.isAlive) return
         observer.addOnScrollChangedListener(backdropScrollListener)
+        if (isBackdropElsewhere) observer.addOnPreDrawListener(otherWindowListener)
         registeredBackdropObserver = observer
     }
 
     private fun unregisterBackdropScrollListener() {
         val observer = registeredBackdropObserver ?: return
-        if (observer.isAlive) observer.removeOnScrollChangedListener(backdropScrollListener)
+        if (observer.isAlive) {
+            observer.removeOnScrollChangedListener(backdropScrollListener)
+            observer.removeOnPreDrawListener(otherWindowListener)
+        }
         registeredBackdropObserver = null
     }
 
-    // ✅ 动态背景模式（控制是否持续重绘）
+    /**
+     * Keeps the backdrop up to date where the glass doesn't by itself. It does on API 31+, over any source in its
+     * own window. This is for older devices, where every update is a capture on the CPU, and for a source in another
+     * window (under a dialog). Nothing is drawn while nothing changes, except with [setCustomBackdropCapture], whose
+     * bitmap can only be asked for again and again.
+     */
     var enableDynamicBackground = false
         set(value) {
-            if (field != value) {
-                field = value
-                if (value) {
-                    invalidate()  // 启用时开始重绘循环
-                }
-            }
+            if (field == value) return
+            field = value
+            if (value) invalidate()
         }
+
+    /** With [enableDynamicBackground]: draws at every frame, for a source that can't tell when it changes. */
+    internal var neverRests = false
+    private val keepsDrawing get() = enableDynamicBackground && (neverRests || customBackdropCapture != null)
 
     // ==================== 性能统计（替代解析 logcat） ====================
 
@@ -638,9 +660,11 @@ open class LiquidGlassView @JvmOverloads constructor(
     private val watch = RedrawWatch(::behindChanged, ::invalidate)
 
     private fun behindChanged(view: View): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
-        val source = glassBackdropSource ?: return false
-        return (behind as? BackdropNode)?.sourceChanged(source, view) == true
+        val source = backdropView ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (behind as? BackdropNode)?.let { return it.sourceChanged(source, view) }
+        }
+        return enableDynamicBackground && source.isDirty  // the CPU path has a picture of its own
     }
 
     // ✅ API 31+ 全 GPU 模糊渲染器（延迟创建）
@@ -920,7 +944,6 @@ open class LiquidGlassView @JvmOverloads constructor(
             if (!glassOnly) backdropVersion++  // the framework asked (shown again, laid out)
             glassOnly = false
         }
-        watch.onDrawn()
         behind = null
         if (width <= 0 || height <= 0) return
 
@@ -947,6 +970,9 @@ open class LiquidGlassView @JvmOverloads constructor(
 
         // 绘制玻璃效果
         drawGlassEffect(canvas)
+        registerBackdropScrollListener()  // the source may have come to its window after the glass
+        watch.onDrawn(if (behind != null || enableDynamicBackground) backdropView else null)
+        if (keepsDrawing) invalidate()
         (backdropUnderlay as? GlassAttachable)?.onGlassDrawn()
     }
 
@@ -982,9 +1008,6 @@ open class LiquidGlassView @JvmOverloads constructor(
         if (tryDrawLensGlass(canvas, calculatedBlurRadius)) {
             // 边缘高光由着色器的法线光照完成，无需 Kotlin 层描边
             cpuGlass.release()
-            if (enableDynamicBackground) {
-                invalidate()
-            }
             return
         }
 
@@ -994,9 +1017,6 @@ open class LiquidGlassView @JvmOverloads constructor(
             drawTint(canvas)
             if (enableEdgeHighlight) {
                 drawEdgeHighlight(canvas, bounds)
-            }
-            if (enableDynamicBackground) {
-                invalidate()
             }
             return
         }
@@ -1018,11 +1038,6 @@ open class LiquidGlassView @JvmOverloads constructor(
         // ✅ 绘制边缘高光效果
         if (enableEdgeHighlight) {
             drawEdgeHighlight(canvas, bounds)
-        }
-
-        // ✅ 仅在启用动态背景模式时持续重绘
-        if (enableDynamicBackground) {
-            invalidate()
         }
     }
 
@@ -1278,6 +1293,7 @@ open class LiquidGlassView @JvmOverloads constructor(
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
+        Contents.glassCameOrWent()
         onScreen = isVisible
         updateSensorRegistration()
     }
