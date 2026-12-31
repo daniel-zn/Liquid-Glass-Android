@@ -9,8 +9,9 @@ import android.view.ViewGroup
  * What a recording of a backdrop source for one glass is made of, so that it is made again only when that
  * changes: at every level from the source down to the glass the size, the scroll position, and which children
  * are drawn in the recorded area. What the children themselves show is not part of it, the recording refers to them.
+ * Nor is where the glass itself is.
  */
-internal class SourceSnapshot(private val places: Boolean = true) {
+internal class SourceSnapshot {
     private var then = IntArray(32)
     private var now = IntArray(32)
     private var size = 0
@@ -57,7 +58,7 @@ internal class SourceSnapshot(private val places: Boolean = true) {
         var host = glass.parent
         while (host is View && branch !== source) {
             // Levels between the glass and the source; above the source there is nothing of interest
-            level(host, branch)
+            level(host, branch, glass)
             branch = host
             if (host === source) return
             host = host.parent
@@ -66,25 +67,23 @@ internal class SourceSnapshot(private val places: Boolean = true) {
         size = 0
         val plain = BackdropCapture.isPlain(source, glass)
         add(if (plain) 1 else 0)
-        level(source, null)
+        level(source, null, glass)
         if (plain && source is ViewGroup) {
             for (i in 0 until source.childCount) add(if (BackdropCapture.holdsGlass(source.getChildAt(i))) 1 else 0)
         }
     }
 
-    private fun level(host: View, branch: View?) {
+    private fun level(host: View, branch: View?, glass: View) {
         // Its background is in the recording, by reference: a former one would bring back what lay behind it then
         add(System.identityHashCode(host))
         add(System.identityHashCode(host.background))
-        if (places) {
-            add(host.width)
-            add(host.height)
-            add(host.scrollX)
-            add(host.scrollY)
-            if (branch != null) {
-                add(branch.x.toRawBits())
-                add(branch.y.toRawBits())
-            }
+        add(host.width)
+        add(host.height)
+        add(host.scrollX)
+        add(host.scrollY)
+        if (branch != null && branch !== glass) {
+            add(branch.x.toRawBits())
+            add(branch.y.toRawBits())
         }
         if (host !is ViewGroup) return
         host.getLocationOnScreen(hostLocation)

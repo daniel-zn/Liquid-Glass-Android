@@ -23,8 +23,8 @@ follows these references in every frame.
 |---|---|
 | No reference leads back to where it came from; HWUI would follow it until its stack overflows and the process is gone | proved for every tree of up to 6 views (22,882,428 cases; `run.sh` does up to 5), every choice of glass, source and undrawn views, and any history: `view_tree.py`. The real code: tested, V `noChangeOfTheTree…`. **Refuted** in four places before, see below |
 | In no frame is a node reached that the window didn't bring up to date | the same proof. Each of its six rules is needed: without it there is a counterexample of at most 3 views |
-| A frame goes at most `most²` = 16,384 ways to the same glass, and at most `most` = 128 when nothing changes | proved for every history of 5 panes with `most` up to 3: `paths.cpp`; in general by the argument below. The real code: tested, V `aFrameNeverGoes…`. **Refuted**: with 24 overlapping panes there were 2²³ |
-| What is shown is what a complete redraw would show | tested, V `whatIsShown…`. **Refuted** in nine ways, see below |
+| A frame goes at most `most²` = 16,384 ways to the same glass, and at most `most` = 128 when nothing changes | proved for every history of 5 panes with `most` up to 3: `paths.cpp`; in general by the argument below. The real code: tested, V `aFrameNeverGoes…`, `newGlassIsCounted…`, `whatMovesFarBehind…`. **Refuted** twice: with 24 overlapping panes there were 2²³; and a window could come to rest before glass in front had counted again |
+| What is shown is what a complete redraw would show | tested, V `whatIsShown…`. **Refuted** in eleven ways, see below |
 | Without a change nothing is recorded, and no frame is drawn | tested, G `recordsOnlyWhen…`, R `glassFollowsEveryChange…`, V `recordingsEnd…`. **Refuted**: with `enableDynamicBackground` 60 frames of 60 were drawn at rest, on every path |
 | Glass that other glass shows is a layer, so its effect runs once a frame; glass that nothing shows is none, as that takes memory | tested, R `glassIsALayer…`. Views with a translation count as being everywhere, as they do when the framework draws. **Refuted** before: the effect ran again for every pane in front that cut the glass off elsewhere |
 | Glass without effect is invisible, however its containers are scrolled and moved | tested, R `glassWithoutEffectIsInvisible` |
@@ -40,6 +40,10 @@ of these replace at most `most` nodes, each by a tree of at most `most` ways. Th
 recording is made: with counts noted earlier, each pair of a pane that is recorded again and one that isn't multiplies
 the ways once more (`paths.cpp` shows 22 for `most` = 4). Two kinds of glass show more than one recording: a
 `ScrollEdgeBlurView` two, a control on a glass panel also that of the panel. For them the limits add up.
+
+**Coming to rest.** Glass counts before a frame, but how much lies behind it is only final once all of that is drawn. So
+a recording that changes a count asks for one more frame, in which the glass in front of it counts again. This ends,
+since a count that stays the same asks for nothing (V `recordingsEnd…`; `paths.cpp` needs at most 3 frames for 5 panes).
 
 ## Pixels on the CPU (`glass.cpp`)
 
@@ -81,6 +85,9 @@ Each is a test now, named after what should hold.
 | A drawable whose source is its own host, or lies inside it: "Recording currently in progress", crash | V `glassMayNameItsOwnView…` |
 | Overlapping panes: 24 of them took 3.2 s a frame | R `aFrameIsAffordable…` |
 | Twelve blurred panes over each other: every blur ran again for each pane in front of it | R `glassIsALayer…` |
+| Glass came behind a pane that was to be redrawn anyway: glass in front of that one was still drawn for the old count when the window came to rest, or stayed out though there was room | V `whatMovesFarBehind…` |
+| A panel came to rest with a translation: its controls showed the panel's material as far off as the panel had moved | R `controlsOfASlidingPanel…` |
+| Hidden views were counted as shown; one that moved onto a pane made that pane's count go round in circles | V `whatIsHidden…` |
 | Panes added one by one inside of recorded containers: the same | R `glassThatComesLater…` |
 | Rows scrolled under a bar stayed invisible in it | R `glassShowsWhatEntersItsArea` |
 | Glass that was hidden for one frame, or in a selector's other state, came back empty: HWUI empties such nodes | R `glassLooksTheSame…` |

@@ -124,6 +124,63 @@ class RecordingPropertiesTest {
         assertTrue("$alone", alone > 25)
     }
 
+    /** A source that doesn't contain the glass can't tell where the glass goes with its containers. */
+    @Test
+    fun glassFollowsWhereItsContainersGo() {
+        for (kind in 0..2) for (way in 0..2) {
+            val s = Stage()
+            val outer = s.add(FrameLayout(s.activity), 0, 0, 300, 400)
+            val box = s.add(FrameLayout(s.activity), 20, 20, 200, 200, outer)
+            val glass = s.add(glassOf(s, kind, s.backdrop), 20, 20, 120, 90, box)
+            (glass.background as? LiquidGlassDrawable)?.tracksPosition = true
+            repeat(2) { s.shot() }
+            when (way) {
+                0 -> box.offsetTopAndBottom(130)
+                1 -> box.translationX = 37f
+                else -> outer.scrollBy(0, -60)
+            }
+            repeat(2) { s.shot() }
+            val shown = s.shot()
+            box.invalidate()
+            glass.invalidate()
+            glass.background?.invalidateSelf()
+            assertEquals("kind $kind, way $way", 0, shown.difference(s.shot()))
+        }
+    }
+
+    /** Was: a drawable that shouldn't be recorded again when its host moves was. */
+    @Test
+    fun glassThatDoesNotTrackItsPositionKeepsItsRecording() {
+        for (follows in listOf(false, true)) {
+            val s = Stage()
+            val host = s.add(FrameLayout(s.activity), 20, 20, 120, 90)
+            host.background = LiquidGlassDrawable(10f).apply { backdropSource = s.root; tracksPosition = follows }
+            repeat(3) { s.shot() }
+            listOf({ host.translationX = 30f }, { host.offsetTopAndBottom(40) }).forEachIndexed { i, move ->
+                assertEquals("follows $follows, move $i", follows, records { move(); s.shot(); s.shot() } > 0)
+            }
+        }
+    }
+
+    /** The picture that the controls on a panel share has the panel's material in it. */
+    @Test
+    fun aControlShowsTheNewMaterialOfItsPanel() {
+        for (kind in 0..2) {
+            fun shot(replaced: Boolean): Picture {
+                val s = Stage()
+                fun material(look: GlassLook) = LiquidGlassDrawable(10f, look).apply { backdropSource = s.root }
+                val panel = s.add(FrameLayout(s.activity), 30, 30, 240, 240)
+                if (replaced) panel.background = material(GlassLook(blurRadius = 2f))
+                s.add(glassOf(s, kind, s.root), 60, 60, 120, 90, panel)
+                if (replaced) repeat(3) { s.shot() }
+                panel.background = material(GlassLook(blurRadius = 30f, tint = 0x8000ff00.toInt()))
+                repeat(3) { s.shot() }
+                return s.shot()
+            }
+            assertEquals("kind $kind", 0, shot(false).difference(shot(true)))
+        }
+    }
+
     /** The same, however the glass gets there: behind what is already recorded, one by one or all at once. */
     @Test(timeout = 60_000)
     fun glassThatComesLaterCountsAsWell() {
@@ -155,7 +212,7 @@ class RecordingPropertiesTest {
 
     private fun records(body: () -> Unit): Int { val n = GlassStats.lensRecords; body(); return (GlassStats.lensRecords - n).toInt() }
 
-    private fun glassOf(s: Stage, kind: Int, source: ViewGroup): View = when (kind) {
+    private fun glassOf(s: Stage, kind: Int, source: View): View = when (kind) {
         0 -> LiquidGlassView(s.activity).apply { backdropSource = source }
         1 -> LiquidGlassView(s.activity).apply { backdropSource = source; debugApiLevelCap = 31; enableChromaticAberration = false }
         2 -> FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f, GlassLook(blurRadius = 4f)).apply { backdropSource = source } }
@@ -226,18 +283,56 @@ class RecordingPropertiesTest {
     }
 
     /**
+     * The shared picture of a panel that slides isn't made anew in every frame, but it is when what is in it changed.
+     * Was: the panel's material stayed in it where the panel was at first, also when that came to rest there.
+     */
+    @Test
+    fun controlsOfASlidingPanelShowWhatIsThere() {
+        for (kind in 0..2) for (painted in listOf(false, true)) {
+            fun stage(x: Float): Pair<Stage, FrameLayout> {
+                val s = Stage()
+                val source = if (painted) Painted(s, Color.RED, true) else FrameLayout(s.activity)
+                s.add(source, 0, 0, 300, 300)
+                val panel = FrameLayout(s.activity)
+                // Glass over tiles; and round, so that the control lies half over the panel and half over its source
+                panel.background = LiquidGlassDrawable(90f, GlassLook(blurRadius = 2f)).apply { backdropSource = if (painted) source else s.root }
+                panel.translationX = x
+                s.add(panel, 20, 20, 240, 240, source)
+                s.add(glassOf(s, kind, if (painted) source else s.root), 0, 0, 120, 120, panel)
+                repeat(3) { s.shot() }
+                return s to panel
+            }
+            val expected = stage(45f).first.shot()
+            val (s, panel) = stage(5f)
+            val n = sharedRecords { for (x in 10..45 step 5) { panel.translationX = x.toFloat(); s.shot() } }
+            if (!painted) assertEquals("kind $kind", 0, n)
+            assertEquals("kind $kind, painted $painted", 0, expected.difference(s.shot()))
+            val source = panel.parent as? Painted ?: continue
+            source.color = Color.GREEN
+            source.invalidate()
+            repeat(3) { s.shot() }
+            val c = s.shot()[82, 37]
+            assertTrue("kind $kind: %08x".format(c), Color.green(c) > 150 && Color.red(c) < 100)
+        }
+    }
+
+    private fun sharedRecords(body: () -> Unit): Int { val n = GlassStats.sharedRecords; body(); return GlassStats.sharedRecords - n }
+
+    /**
      * Was: HWUI empties the nodes of what isn't in the picture for one frame, but the recording was thought to be
      * still there: glass whose drawable was taken away and given back (a selector: every loss of focus) was empty.
      */
     @Test
     fun glassLooksTheSameWhenItIsBack() {
-        for (kind in 0..5) for (way in 0..5) {
+        for (kind in 0..7) for (way in 0..5) {
             val s = Stage()
             fun drawable() = LiquidGlassDrawable(10f, GlassLook(blurRadius = 4f)).apply { backdropSource = s.root; tracksPosition = kind == 2 }
             val focused = intArrayOf(android.R.attr.state_selected)
             val group = s.add(FrameLayout(s.activity), 20, 20, 260, 260)
+            if (kind > 5) group.background = drawable()  // the glass is a control on this panel, and goes without it
             val glass = when (kind) {
                 0, 1, 2, 3 -> glassOf(s, kind, s.root)
+                6, 7 -> glassOf(s, if (kind == 6) 0 else 2, s.root)
                 4 -> FrameLayout(s.activity).apply { background = drawable().also { it.setLook(GlassLook(blurRadius = 4f, convex = true)) } }
                 else -> FrameLayout(s.activity).apply {  // controls that share the backdrop of a panel
                     background = drawable()
@@ -260,7 +355,7 @@ class RecordingPropertiesTest {
                 4 -> glass.offsetLeftAndRight(if (yes) 400 else -400).also { group.invalidate() }
                 else -> glass.isSelected = yes
             }
-            if (kind in listOf(0, 1, 3) && (way == 3 || way == 5)) continue  // has no background
+            if (kind in listOf(0, 1, 3, 6) && (way == 3 || way == 5)) continue  // has no background
             for (frames in 1..2) {
                 away(true)
                 repeat(frames) { s.shot() }

@@ -86,6 +86,7 @@ internal class BackdropNode {
         val underlayVersion = underlay?.underlayVersion ?: 0
         val version = surface.glassBackdropVersion
         if (contents.settle()) stale = true
+        val counts = Contents.counts
         if (!recorded) Contents.glassCameOrWent()
         asked = version != lastVersion || stale
         val w = width + 2 * margin
@@ -136,6 +137,8 @@ internal class BackdropNode {
             node.record(w, h) { drawBackdrop(it, hostView, surface, source, panel, margin, scale) }
         }
         contents.made(paths)
+        // Glass in front counts before a frame. This is known only now, and might have been the last one for a while
+        if (Contents.counts != counts && contents.isSeen) hostView.postInvalidateOnAnimation()
         return true
     }
 

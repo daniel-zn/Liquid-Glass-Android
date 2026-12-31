@@ -28,13 +28,14 @@ internal object SharedBackdrop {
         /** Of the node's pixels to the source's; the finest any control on the panel asked for. */
         var scale = 0f
         val snapshot = SourceSnapshot()
-        val views = SourceSnapshot(places = false)
+
+        /** The panel's material in [node]: a panel that moves takes it along without a new recording. */
+        val material = RenderNode("LiquidGlassPanel").apply { clipToBounds = false }
         val contents = Contents()
         var panel: WeakReference<Drawable>? = null
         var underlay: WeakReference<BackdropUnderlay>? = null
         var underlayV = 0
         var drawnAt = 0L
-        val offset = IntArray(2)
         var w = -1
         var h = -1
     }
@@ -58,35 +59,29 @@ internal object SharedBackdrop {
     /**
      * The panel's shared backdrop, at [scale] or finer (node coordinates = source pixels × [Entry.scale]),
      * re-recorded only when what it depends on changed; the GPU layer re-renders on its own when referenced
-     * views change. [asked] by several controls in one frame, it is re-recorded once. [stale]: also while the panel moves.
+     * views change. [asked] by several controls in one frame, it is re-recorded once. While the panel slides or fades
+     * its controls ask in every frame, just because they moved: then it has to be [stale].
      */
     fun get(source: View, anchor: View, underlay: BackdropUnderlay?, asked: Boolean, stale: Boolean, scale: Float): Entry {
         val e = entries.getOrPut(source) { WeakHashMap() }.getOrPut(anchor) {
             Entry(RenderNode("LiquidGlassSharedBackdrop").apply { setUseCompositingLayer(true, null) })
         }
-        val sized = e.node.hasDisplayList() && e.w == source.width && e.h == source.height && e.scale >= scale
-        // The panel is sliding or fading in (or out): keep the last recording until it settles, instead of
-        // recording it again on every frame of the motion. Its controls refract a picture a few pixels off.
-        // Of other views it can't be kept: see RedrawWatch.
-        val moving = anchor.translationX != 0f || anchor.translationY != 0f || anchor.alpha < 1f
-        area.set(0, 0, source.width, source.height)
-        val others = e.views.update(source, anchor, area)
-        val panel = anchor.background
-        if (moving && sized && !others && !stale && e.panel?.get() === panel) return e
+        val sized = e.node.hasDisplayList() && e.w == source.width && e.h == source.height && e.scale >= scale &&
+            e.material.width == anchor.width && e.material.height == anchor.height
         BackdropCapture.offset(anchor, source, offset)
-        val uv = underlay?.underlayVersion ?: 0
+        e.material.setPosition(offset[0], offset[1], offset[0] + anchor.width, offset[1] + anchor.height)
+        area.set(0, 0, source.width, source.height)
         val views = e.snapshot.update(source, anchor, area)
+        val panel = anchor.background
+        val uv = underlay?.underlayVersion ?: 0
+        val moving = anchor.translationX != 0f || anchor.translationY != 0f || anchor.alpha < 1f
         val now = source.drawingTime
-        val again = asked && (now == 0L || e.drawnAt != now)
-        if (sized && !views && !again && e.panel?.get() === panel && e.underlay?.get() === underlay && e.underlayV == uv &&
-            e.offset[0] == offset[0] && e.offset[1] == offset[1]
-        ) return e
+        val again = (if (moving) stale else asked) && (now == 0L || e.drawnAt != now)
+        if (sized && !views && !again && e.panel?.get() === panel && e.underlay?.get() === underlay && e.underlayV == uv) return e
         e.panel = WeakReference(panel)
         e.underlay = underlay?.let { WeakReference(it) }
         e.underlayV = uv
         e.drawnAt = now
-        e.offset[0] = offset[0]
-        e.offset[1] = offset[1]
         e.w = source.width
         e.h = source.height
         e.scale = max(e.scale, scale)
@@ -100,8 +95,8 @@ internal object SharedBackdrop {
             capture.draw(c, source, anchor, underlay, area, e.contents)
             // ... and the panel's own material over it, without its controls.
             if (panel != null) {
-                c.translate(e.offset[0].toFloat(), e.offset[1].toFloat())
-                panel.draw(c)
+                e.material.record(anchor.width, anchor.height) { panel.draw(it) }
+                c.drawRenderNode(e.material)
                 (panel as? GlassSurface)?.recording?.let { e.contents.refersTo(it) }
             }
         }

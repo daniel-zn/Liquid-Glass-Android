@@ -335,7 +335,7 @@ internal class BackdropCapture {
         var sum = contents.paths
         for (i in 0 until end) {
             val child = group.getChildAt(i)
-            if (isOutside(canvas, area, group, child)) continue
+            if (child.visibility != View.VISIBLE || isOutside(canvas, area, group, child)) continue
             val glass = ArrayList<Contents>().also { collect(child, it) }
             found[i] = glass
             paths[i] = glass.sumOf { it.pathsNow() }

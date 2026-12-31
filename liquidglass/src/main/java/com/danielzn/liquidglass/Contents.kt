@@ -196,7 +196,10 @@ internal class Contents {
         @JvmField var most = 128
 
         private var glassCame = 0
-        private var counts = 0
+
+        /** Goes up whenever some glass may have other [paths] than noted. */
+        var counts = 0
+            private set
 
         /** Some glass was shown, hidden or drawn for the first time. */
         fun glassCameOrWent() {

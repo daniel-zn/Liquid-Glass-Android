@@ -14,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import kotlin.random.Random
 
 /**
@@ -108,7 +109,7 @@ class ViewTreePropertiesTest {
      */
     @Test
     fun whatTheWindowDoesNotDrawIsNotRecorded() {
-        for (cap in listOf(0, 31)) for (later in listOf(false, true)) {
+        for (cap in listOf(0, 31)) for (later in listOf(false, true)) for (ofDrawable in listOf(false, true)) {
             val s = Stage(240, 300)
             val box = s.add(FrameLayout(s.activity), 90, 60, 140, 200)
             val outside = s.add(FrameLayout(s.activity).apply { setBackgroundColor(Color.RED) }, if (later) 5 else -75, 0, 70, 200, box)
@@ -117,7 +118,11 @@ class ViewTreePropertiesTest {
                 if (cap > 0) { debugApiLevelCap = cap; enableChromaticAberration = false }
             }
             val moving = s.add(glass(), 0, 20, 60, 60, outside)
-            val panel = s.add(glass(), -30, 10, 140, 140, box)
+            val panel = s.add(
+                // Its backdrop isn't made anew when a view comes onto it
+                if (ofDrawable) FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f).apply { backdropSource = box; tracksPosition = true } }
+                else glass(), -30, 10, 140, 140, box
+            )
             s.shot()
             if (later) { outside.offsetLeftAndRight(-80); s.shot() }
             outside.removeView(moving)
@@ -126,7 +131,7 @@ class ViewTreePropertiesTest {
             val shown = s.shot()
             repeat(2) { all(s.root).forEach { it.invalidate() }; s.shot() }
             val off = shown.difference(s.shot())
-            assertTrue("cap $cap, later $later: off by $off", off <= 2)
+            assertTrue("cap $cap, later $later, drawable $ofDrawable: off by $off", off <= 2)
             Stage.closeLast()
         }
     }
@@ -173,12 +178,94 @@ class ViewTreePropertiesTest {
             val log = ArrayList<String>()
             repeat(6) {
                 log += change(s, random, containers, fades = false)
-                repeat(4) { s.root.invalidate(); s.shot() }  // the root alone: the glass has to notice by itself
+                // Nothing or the root alone is redrawn: the glass has to notice by itself, and to ask for its frames
+                repeat(4) { if (seed % 4 < 2) s.root.invalidate(); s.shot() }
                 val shown = s.shot()
                 repeat(3) { all(s.root).forEach { v -> v.invalidate() }; s.shot() }
                 val off = shown.difference(s.shot())
                 assertTrue("seed $seed: off by $off after $log", off <= 2)
             }
+        }
+    }
+
+    /** How often a frame goes through this glass, by going all these ways as they are now and not by what it noted. */
+    private fun ways(c: Contents): Int {
+        val glass = ArrayList(ReflectionHelpers.getField<List<Contents>>(c, "own"))
+        for (view in ReflectionHelpers.getField<List<View>>(c, "views")) BackdropCapture.collect(view, glass)
+        return 1 + glass.sumOf { ways(it) }
+    }
+
+    private fun pane(s: Stage) = LiquidGlassView(s.activity).apply { backdropSource = s.root }
+
+    /** What goes on further behind may be too much for glass, or no longer, although nothing it touches moved. */
+    @Test
+    fun whatMovesFarBehindCountsAsWell() {
+        val s = Stage(300, 300)
+        Contents.most = 4
+        val far = List(3) { s.add(pane(s), 200, 0, 60, 20) }
+        s.add(pane(s), 0, 0, 100, 100)
+        val front = s.add(pane(s), 0, 70, 100, 100)
+        repeat(4) { s.shot() }
+        assertEquals("shows the one behind it", 2, ways(front.recording!!))
+        val before = s.shot()
+        for (by in listOf(-200, 200)) for (pane in far) {
+            pane.offsetLeftAndRight(by)
+            repeat(8) { s.shot() }
+            val n = ways(front.recording!!)
+            assertTrue("$n ways", n <= Contents.most)
+            if (by < 0 && pane === far.last()) assertEquals("four behind it are too much", 1, n)
+        }
+        assertEquals("shows it again", 2, ways(front.recording!!))
+        assertEquals(0, before.difference(s.shot()))
+
+        // The same with glass that comes and goes within a container, which moves nothing at all
+        val box = FrameLayout(s.activity)
+        s.root.addView(box, 1, FrameLayout.LayoutParams(300, 20))
+        val more = List(3) { s.add(pane(s), 40 * it, 0, 10, 20, box) }  // not over each other
+        for (visibility in listOf(View.VISIBLE, View.INVISIBLE)) {
+            more.forEach { it.visibility = visibility }
+            repeat(8) { s.shot() }
+            assertEquals(if (visibility == View.VISIBLE) 1 else 2, ways(front.recording!!))
+        }
+        assertEquals(0, before.difference(s.shot()))
+    }
+
+    /** Was: hidden views were noted, too, and one of them that moved onto the glass made the count go round in circles. */
+    @Test
+    fun whatIsHiddenIsNotCounted() {
+        for (kind in 0..1) {
+            val s = Stage(300, 300)
+            val source = s.root
+            val hidden = s.add(FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f).apply { backdropSource = source } }, 20, 20, 80, 80)
+            val panel = if (kind == 0) pane(s) else FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f).apply { backdropSource = source } }
+            s.add(panel, 10, 10, 200, 200)
+            fun ways() = ways((panel as? GlassSurface ?: panel.background as GlassSurface).recording!!)
+            repeat(3) { s.shot() }
+            assertEquals(2, ways())
+            hidden.visibility = View.INVISIBLE
+            repeat(3) { s.shot() }
+            assertEquals(1, ways())
+            s.root.removeView(hidden)
+            panel.addView(hidden)
+            repeat(3) { s.shot() }
+            hidden.visibility = View.VISIBLE
+            repeat(3) { s.shot(); assertEquals(1, ways()) }
+        }
+    }
+
+    /** Much glass that comes at once behind other glass is counted in the very frame it comes in. */
+    @Test
+    fun newGlassIsCountedBeforeItIsShown() {
+        val s = Stage(300, 300)
+        Contents.most = 3
+        val box = s.add(FrameLayout(s.activity), 0, 0, 200, 200)
+        val front = s.add(pane(s), 20, 20, 150, 150)
+        repeat(3) { s.shot() }
+        repeat(20) { box.addView(pane(s), FrameLayout.LayoutParams(150, 150)) }
+        repeat(4) {
+            s.shot()
+            val n = ways(front.recording!!)
+            assertTrue("frame $it: $n ways", n <= Contents.most * Contents.most)
         }
     }
 
@@ -189,12 +276,10 @@ class ViewTreePropertiesTest {
      */
     @Test
     fun aFrameNeverGoesTooOftenThroughTheSameGlass() {
-        val lists = listOf("own", "glass").map { name -> Contents::class.java.getDeclaredField(name).apply { isAccessible = true } }
-        fun ways(c: Contents): Int = 1 + lists.sumOf { list -> (list.get(c) as List<*>).sumOf { ways(it as Contents) } }
         for (seed in 300 until 315) {
             val random = Random(seed)
             val s = Stage(240, 300)
-            val most = 2 + seed % 4
+            val most = 2 + seed / 2 % 4
             Contents.most = most
             val containers = tree(s, random, sourcesAnywhere = false)
             fun surface(v: View) = if (v is ScrollEdgeBlurView) v.surface else v as? GlassSurface ?: v.background as? GlassSurface
@@ -210,7 +295,7 @@ class ViewTreePropertiesTest {
             repeat(8) {
                 val what = List(1 + random.nextInt(3)) { change(s, random, containers, fades = true) }
                 repeat(6) { n ->
-                    s.root.invalidate()
+                    if (seed % 2 == 0) s.root.invalidate()
                     s.shot()
                     val deepest = all(s.root).maxOf { recordings(it) }
                     check("frame $n after $what") { it * most * deepest * most }

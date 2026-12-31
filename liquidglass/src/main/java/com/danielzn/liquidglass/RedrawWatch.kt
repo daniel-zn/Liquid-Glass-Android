@@ -5,8 +5,9 @@ import android.view.ViewTreeObserver
 
 /**
  * Redraws glass when what it shows changed without the glass being told: it moved, or [changed], which is asked before
- * every frame of its window. A window at rest has none, so this costs nothing then. It is more than a stale picture: a recording that is still made for an old order of the views can
- * refer to glass that by now records this one, and HWUI follows such a circle until its stack overflows.
+ * every frame of its window. A window at rest has none, so this costs nothing then. This prevents more than a stale
+ * picture: a recording that is still made for an old order of the views can refer to glass that by now records this
+ * one, and HWUI follows such a circle until its stack overflows.
  *
  * Asked for once per change. Glass scrolled out of its container isn't drawn at all, and asking again at every frame
  * would keep the window drawing for ever; once is enough to be drawn when it is back.
@@ -51,8 +52,8 @@ internal class RedrawWatch(
 
     override fun onPreDraw(): Boolean {
         val v = view ?: return true
-        // Hidden glass is made anew when it is back; [changed] first, it notes what is only to be seen now
-        if (!asked && v.isShown && (changed(v) || moved(v))) {
+        // Hidden glass is made anew when it is back; [changed] in any case, it notes what is only to be seen now
+        if (v.isShown && (changed(v) || moved(v)) && !asked) {
             asked = true
             redraw()
         }
