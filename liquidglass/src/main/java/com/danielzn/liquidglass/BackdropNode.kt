@@ -85,9 +85,11 @@ internal class BackdropNode {
         val underlay = surface.glassUnderlay
         val underlayVersion = underlay?.underlayVersion ?: 0
         val version = surface.glassBackdropVersion
+        // HWUI empties the nodes of what is not in the picture for a frame (hidden, a selector's other state)
+        val there = recorded && node.hasDisplayList() && (scale >= 1f || blurNode.hasDisplayList())
         if (contents.settle()) stale = true
         val counts = Contents.counts
-        if (!recorded) Contents.glassCameOrWent()
+        if (!there) Contents.glassCameOrWent()
         asked = version != lastVersion || stale
         val w = width + 2 * margin
         val h = height + 2 * margin
@@ -101,8 +103,6 @@ internal class BackdropNode {
             area.offset(offset[0] - margin, offset[1] - margin)
         }
         val views = snapshot.update(source, hostView, area)
-        // HWUI empties the nodes of what is not in the picture for a frame (hidden, a selector's other state)
-        val there = recorded && node.hasDisplayList() && (scale >= 1f || blurNode.hasDisplayList())
         if (there && !views && !asked && source === lastSource &&
             offset[0] == lastOffset[0] && offset[1] == lastOffset[1] &&
             width == lastWidth && height == lastHeight && margin == lastMargin && scale == lastScale &&
@@ -138,7 +138,7 @@ internal class BackdropNode {
         }
         contents.made(paths)
         // Glass in front counts before a frame. This is known only now, and might have been the last one for a while
-        if (Contents.counts != counts && contents.isSeen) hostView.postInvalidateOnAnimation()
+        if (!there || Contents.counts != counts && contents.isSeen) hostView.postInvalidateOnAnimation()
         return true
     }
 

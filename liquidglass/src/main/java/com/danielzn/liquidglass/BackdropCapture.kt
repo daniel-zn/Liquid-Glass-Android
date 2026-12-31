@@ -170,7 +170,10 @@ internal class BackdropCapture {
                 val recording = glass.recording
                 if (recording != null) into.add(recording) else all = false
             }
-            if (view is ViewGroup) for (i in 0 until view.childCount) if (!collect(view.getChildAt(i), into)) all = false
+            if (view is ViewGroup) for (i in 0 until view.childCount) {
+                val child = view.getChildAt(i)
+                if (!isLeftOut(view, child) && !collect(child, into)) all = false
+            }
             return all
         }
 

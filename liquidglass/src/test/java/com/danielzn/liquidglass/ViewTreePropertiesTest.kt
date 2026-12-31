@@ -276,7 +276,8 @@ class ViewTreePropertiesTest {
      */
     @Test
     fun aFrameNeverGoesTooOftenThroughTheSameGlass() {
-        for (seed in 300 until 315) {
+        val found = listOf(50219, 50347, 60109, 60227, 60261, 60451)  // each of these went wrong once
+        for (seed in (300 until 312) + found) {
             val random = Random(seed)
             val s = Stage(240, 300)
             val most = 2 + seed / 2 % 4
