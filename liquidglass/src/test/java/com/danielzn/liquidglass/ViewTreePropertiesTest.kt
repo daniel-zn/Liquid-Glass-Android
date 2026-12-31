@@ -24,7 +24,10 @@ import kotlin.random.Random
 class ViewTreePropertiesTest {
 
     @Before fun nativeCode() = HostNative.require()
-    @After fun close() = Stage.closeLast()
+    @After fun close() {
+        Contents.most = 32
+        Stage.closeLast()
+    }
 
     private fun drawable(random: Random, source: View?) =
         LiquidGlassDrawable(10f, GlassLook(blurRadius = random.nextInt(12).toFloat())).apply { backdropSource = source; tracksPosition = random.nextInt(4) > 0 }
@@ -100,6 +103,7 @@ class ViewTreePropertiesTest {
         for (seed in 0 until 40) {
             val random = Random(seed)
             val s = Stage(240, 300)
+            Contents.most = if (seed % 2 == 0) 3 else 32  // little enough for much to be copied
             val containers = tree(s, random, sourcesAnywhere = true)
             s.shot()
             repeat(12) {
@@ -115,6 +119,7 @@ class ViewTreePropertiesTest {
         for (seed in 100 until 125) {
             val random = Random(seed)
             val s = Stage(240, 300)
+            Contents.most = if (seed % 2 == 0) 3 else 32  // little enough for much to be copied
             val containers = tree(s, random, sourcesAnywhere = false)
             s.shot()
             val log = ArrayList<String>()
@@ -134,6 +139,7 @@ class ViewTreePropertiesTest {
         for (seed in 200 until 215) {
             val random = Random(seed)
             val s = Stage(240, 300)
+            Contents.most = if (seed % 2 == 0) 3 else 32  // little enough for much to be copied
             val containers = tree(s, random, sourcesAnywhere = true)
             repeat(4) {
                 val what = change(s, random, containers, fades = true)

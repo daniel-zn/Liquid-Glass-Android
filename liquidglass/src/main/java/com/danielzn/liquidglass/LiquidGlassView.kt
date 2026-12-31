@@ -633,6 +633,8 @@ open class LiquidGlassView @JvmOverloads constructor(
 
     /** The recording this was last drawn with (a [BackdropNode], API 31+), null if with none: a CPU capture is pixels. */
     private var behind: Any? = null
+    internal val recording: Contents?
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (behind as? BackdropNode)?.contents else null
     private val watch = RedrawWatch(::behindChanged, ::invalidate)
 
     private fun behindChanged(view: View): Boolean {
@@ -914,8 +916,10 @@ open class LiquidGlassView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        if (!glassOnly) backdropVersion++  // the framework asked (shown again, laid out)
-        glassOnly = false
+        if (!BackdropCapture.isRecording) {
+            if (!glassOnly) backdropVersion++  // the framework asked (shown again, laid out)
+            glassOnly = false
+        }
         watch.onDrawn()
         behind = null
         if (width <= 0 || height <= 0) return
@@ -1251,7 +1255,8 @@ open class LiquidGlassView @JvmOverloads constructor(
             glassAppearanceListener?.invoke(adaptiveOverLight)
             visible = true
         }
-        if (visible) redraw()
+        // Another brightness is another backdrop, which a capture in pixels only shows once it is made again
+        if (visible) if (behind == null) invalidate() else redraw()
     }
 
     private fun updateAdaptiveMeter() {

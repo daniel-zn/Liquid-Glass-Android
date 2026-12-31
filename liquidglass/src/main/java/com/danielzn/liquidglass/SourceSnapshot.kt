@@ -15,14 +15,11 @@ internal class SourceSnapshot(private val places: Boolean = true) {
     private var size = 0
     private var last = -1
 
-    /** The last recording was made within another one, where the glass beside this is left out ([BackdropCapture]). */
-    val partial: Boolean get() = last > 0 && then[0] != 0
-
-    /** Takes a new snapshot; whether it differs from the last one. A complete recording also does within another. */
+    /** Takes a new snapshot; whether it differs from the last one. */
     fun update(source: View, glass: View): Boolean {
         take(source, glass)
-        var same = size == last && then[0] <= now[0]
-        var i = 1
+        var same = size == last
+        var i = 0
         while (same && i < size) {
             same = now[i] == then[i]
             i++
@@ -50,7 +47,6 @@ internal class SourceSnapshot(private val places: Boolean = true) {
 
     private fun take(source: View, glass: View) {
         size = 0
-        add(if (places && BackdropCapture.isRecording) 1 else 0)
         var branch: View = glass
         var host = glass.parent
         while (host is View && branch !== source) {
@@ -61,7 +57,7 @@ internal class SourceSnapshot(private val places: Boolean = true) {
             host = host.parent
         }
         // The glass is not inside the source: only the source itself counts, and whether its glass is drawn
-        size = 1
+        size = 0
         val plain = BackdropCapture.isPlain(source, glass)
         add(if (plain) 1 else 0)
         level(source, null)

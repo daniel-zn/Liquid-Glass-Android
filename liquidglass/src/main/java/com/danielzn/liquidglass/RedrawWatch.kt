@@ -38,7 +38,7 @@ internal class RedrawWatch(
 
     override fun onPreDraw(): Boolean {
         val v = view ?: return true
-        if (!asked && v.isShown && changed(v)) {
+        if (!asked && changed(v) && v.isShown) {  // a change is noted while it is hidden, too
             asked = true
             redraw()
         }

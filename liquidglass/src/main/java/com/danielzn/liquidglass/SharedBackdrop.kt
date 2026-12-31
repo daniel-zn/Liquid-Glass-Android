@@ -27,6 +27,7 @@ internal object SharedBackdrop {
         var scale = 0f
         val snapshot = SourceSnapshot()
         val views = SourceSnapshot(places = false)
+        val contents = Contents()
         var underlay: WeakReference<BackdropUnderlay>? = null
         var underlayV = 0
         var drawnAt = 0L
@@ -89,12 +90,13 @@ internal object SharedBackdrop {
         e.node.record(nw, nh) { c ->
             c.scale(e.scale, e.scale)
             // Everything behind the panel (the panel's branch left out) ...
-            capture.draw(c, source, anchor, underlay)
+            capture.draw(c, source, anchor, underlay, e.contents)
             // ... and the panel's own material over it, without its controls.
             val bg = anchor.background
             if (bg != null) {
                 c.translate(e.offset[0].toFloat(), e.offset[1].toFloat())
                 bg.draw(c)
+                (bg as? GlassSurface)?.recording?.let { e.contents.refersTo(it) }
             }
         }
         return e

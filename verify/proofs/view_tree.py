@@ -2,8 +2,9 @@
 Can glass recordings refer to each other in a circle? HWUI follows one until its stack overflows.
 
 Checked for every view tree of up to N views, every choice of which of them are glass and every choice of backdrop
-source, with the rules of BackdropCapture: what one glass's recording refers to. Then with each rule left out in
-turn, which has to give a circle (or the rule would be needless and this check worthless).
+source, with the rules of BackdropCapture: what one glass's recording refers to. (That it copies more of it when
+there is too much glass only takes references away.) Then with each rule left out in turn, which has to give a
+circle, or the rule would be needless and this check worthless.
 """
 import itertools
 import sys
@@ -48,15 +49,16 @@ def references(parent, kids, glass, source, me, rules):
                     continue
                 out.append(("view", c))
         return out
-    subtree = lambda v: [w for w in range(len(parent)) if v in path(parent, w)]
-    after = source > me
-    if after and "plain when in front" in rules:
-        if source in glass and "no glass background" in rules:
-            return out
-        out.append(("back", source))
-        for c in kids[source]:
-            if not any(w in glass for w in subtree(c)):
-                out.append(("view", c))
+    holds_glass = lambda v: any(v in path(parent, g) for g in glass)
+
+    def copy(v):
+        """Without any glass: what holds some is copied child by child, the rest referred to."""
+        if v not in glass or "no glass background" not in rules:
+            out.append(("back", v))
+        for c in kids[v]:
+            copy(c) if holds_glass(c) else out.append(("view", c))
+    if source > me and "plain when in front" in rules:
+        copy(source)
         return out
     return [("back", source)] + [("view", c) for c in kids[source]]
 

@@ -32,6 +32,8 @@ internal class BackdropNode {
     val offset = IntArray(2)
 
     private val snapshot = SourceSnapshot()
+    val contents = Contents()
+    private var stale = false
     private var recorded = false
     private val lastOffset = IntArray(2)
     private var lastWidth = 0
@@ -45,9 +47,12 @@ internal class BackdropNode {
     private var asked = false  // the glass itself asked for the recording under way
     private val capture = BackdropCapture()
 
-    /** Whether [source] now draws other views behind [glass] than in the last recording. */
-    fun sourceChanged(source: View, glass: View): Boolean =
-        recorded && source === lastSource && snapshot.differs(source, glass)
+    /** Whether [source] now draws something else behind [glass] than in the last recording. Asked before every frame. */
+    fun sourceChanged(source: View, glass: View): Boolean {
+        if (!recorded || source !== lastSource) return false
+        if (contents.changed()) stale = true
+        return stale || snapshot.differs(source, glass)
+    }
 
     fun locate(hostView: View, source: View, x: Int, y: Int) {
         BackdropCapture.offset(hostView, source, offset)
@@ -69,7 +74,7 @@ internal class BackdropNode {
         val underlay = surface.glassUnderlay
         val underlayVersion = underlay?.underlayVersion ?: 0
         val version = surface.glassBackdropVersion
-        asked = version != lastVersion
+        asked = version != lastVersion || stale
         val views = snapshot.update(source, hostView)
         if (recorded && !views && !asked && source === lastSource &&
             offset[0] == lastOffset[0] && offset[1] == lastOffset[1] &&
@@ -77,6 +82,7 @@ internal class BackdropNode {
             underlay === lastUnderlay && underlayVersion == lastUnderlayVersion
         ) return false
         recorded = true
+        stale = false
         lastSource = source
         lastOffset[0] = offset[0]
         lastOffset[1] = offset[1]
@@ -105,8 +111,6 @@ internal class BackdropNode {
         } else {
             node.record(w, h) { drawBackdrop(it, hostView, surface, source, margin, scale) }
         }
-        // Good enough there, but this glass itself now refers to it too: once more, on its own
-        if (snapshot.partial) hostView.invalidate()
         return true
     }
 
@@ -134,6 +138,7 @@ internal class BackdropNode {
         val panel = SharedBackdrop.anchorFor(hostView, source)
         if (panel != null) {
             val shared = SharedBackdrop.get(source, panel, surface.glassUnderlay, asked, if (scale < 1f) scale else 0.5f)
+            contents.share(shared.contents)
             canvas.scale(1f / shared.scale, 1f / shared.scale)
             canvas.drawRenderNode(shared.node)
             return
@@ -143,7 +148,7 @@ internal class BackdropNode {
         // 硬件画布上父视图绘制子视图不走 View.draw，glassCapturing 拦不住
         // 自己；跳过自身、以及跨层级祖先的重入/成环处理都在 BackdropCapture 里
         try {
-            capture.draw(canvas, source, hostView, surface.glassUnderlay)
+            capture.draw(canvas, source, hostView, surface.glassUnderlay, contents)
         } finally {
             surface.glassCapturing = false
         }
@@ -154,6 +159,8 @@ internal class BackdropNode {
         lastSource = null
         lastUnderlay = null
         snapshot.clear()
+        contents.clear()
+        stale = false
         node.discardDisplayList()
         blurNode.discardDisplayList()
     }

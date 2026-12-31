@@ -122,6 +122,8 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
 
     /** The recording this was last drawn with (a [BackdropNode], API 31+), null if with none. */
     private var behind: Any? = null
+    internal val recording: Contents?
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (behind as? BackdropNode)?.contents else null
     private val attachListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) {
             watch.start(v)

@@ -11,6 +11,18 @@
 #include <string>
 #include <vector>
 
+#if defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/asan_interface.h>
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#include <sanitizer/asan_interface.h>
+#endif
+#endif
+#ifndef ASAN_POISON_MEMORY_REGION
+#define ASAN_POISON_MEMORY_REGION(at, size) ((void)(at), (void)(size))
+#define ASAN_UNPOISON_MEMORY_REGION(at, size) ((void)(at), (void)(size))
+#endif
+
 using glass::Image;
 
 namespace {
@@ -21,6 +33,25 @@ int failures = 0;
 int pick(int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); }
 float pickf(float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); }
 
+// An image for as long as the call it is made for: until then the sanitizer reports whoever even reads around it
+class Fenced {
+public:
+    Fenced(const Image& image, std::vector<uint8_t>& bytes) : image_(image), bytes_(bytes) {
+        uint8_t* const end = bytes.data() + bytes.size();
+        ASAN_POISON_MEMORY_REGION(bytes.data(), image.px - bytes.data());
+        for (int y = 0; y < image.h; ++y) {
+            uint8_t* const from = image.row(y) + image.w * 4;
+            ASAN_POISON_MEMORY_REGION(from, (y + 1 < image.h ? image.row(y + 1) : end) - from);
+        }
+    }
+    ~Fenced() { ASAN_UNPOISON_MEMORY_REGION(bytes_.data(), bytes_.size()); }
+    Fenced(const Fenced&) = delete;
+    operator const Image&() const { return image_; }
+private:
+    const Image image_;
+    std::vector<uint8_t>& bytes_;
+};
+
 // An image inside a larger buffer of known bytes, which nothing may write to
 struct Picture {
     static constexpr int kGuard = 64;
@@ -28,7 +59,7 @@ struct Picture {
     int w, h, stride;
     std::vector<uint8_t> bytes;
     Picture(int w, int h) : w(w), h(h), stride(w * 4 + 4 * pick(0, 5)), bytes(2 * kGuard + stride * h, kMark) {}
-    Image image() { return {bytes.data() + kGuard, w, h, stride}; }
+    Fenced image() { return {{bytes.data() + kGuard, w, h, stride}, bytes}; }
     uint8_t* at(int x, int y) { return bytes.data() + kGuard + y * stride + 4 * x; }
     const uint8_t* at(int x, int y) const { return bytes.data() + kGuard + y * stride + 4 * x; }
     bool intact() const {
@@ -240,7 +271,8 @@ int main(int argc, char** argv) {
     });
     property("a blur too small to see, or not a number, copies", n, [] {
         Picture p = random_picture(size(), size());
-        for (float sigma : {0.f, -3.f, 0.25f}) CHECK(blurred(p, sigma, false).same(p), "%dx%d sigma %g", p.w, p.h, sigma);
+        const float nan = std::strtof("nan", nullptr), inf = std::strtof("inf", nullptr);
+        for (float sigma : {0.f, -3.f, 0.25f, nan, inf, -inf}) CHECK(blurred(p, sigma, false).same(p), "%dx%d sigma %g", p.w, p.h, sigma);
     });
 
     // --- displacement map
