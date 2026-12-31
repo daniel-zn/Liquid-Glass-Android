@@ -78,6 +78,7 @@ internal class GlassLensRenderer {
             uniform float  touchAmp;
             uniform float  clearInterior; // 1: away from the rim the glass is transparent (what's behind shows itself)
             uniform float  clearVeil;     // opacity of a neutral mid-grey veil over the clear inside (0 = none)
+            uniform float  lip;           // depth where the bend ends (bevel, for a convex lip GlassGeometry.convexLip)
             uniform float  convex;        // 1: squircle lip, Snell's law, sample outward (GlassGeometry.snellShift)
 
             float sdRoundedBox(float2 p, float2 b, float r) {
@@ -140,7 +141,6 @@ internal class GlassLensRenderer {
                 // zero, so one sample is the whole result (most of a panel's pixels; no normal, no pow).
                 float bandW = clamp(bevel * 0.3, 2.0, rimBandMax);
                 // Past the lip the bend is gone, so the sample is the pixel itself.
-                float lip = convex > 0.5 ? bevel * 0.55 : bevel;
                 bool interior = (-d > max(lip, 3.0 + bandW) + 1.0) && touchAmp <= 0.001;
                 // Clear interior: nothing to draw there, the real content behind shows through (a video on
                 // its own plane keeps its own brightness, colour processing and frame rate).
@@ -545,6 +545,7 @@ internal class GlassLensRenderer {
         sh.setFloatUniform("clearInterior", if (p.clearInterior) 1f else 0f)
         sh.setFloatUniform("clearVeil", p.clearVeil)
         sh.setFloatUniform("convex", if (p.convex) 1f else 0f)
+        sh.setFloatUniform("lip", if (p.convex) GlassGeometry.convexLip(p.refract * (1f + 0.6f * p.press), p.bevel) else p.bevel)
 
         val lens = RenderEffect.createRuntimeShaderEffect(sh, "content")
         return if (p.blurRadius > 0.01f && scaleOf(p) == 1f) {

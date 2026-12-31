@@ -208,6 +208,7 @@ class LiveRim(val name: String) : BackdropUnderlay, GlassAttachable {
             shader.setFloatUniform("clearInterior", if (p.clearInterior) 1f else 0f)
             shader.setFloatUniform("clearVeil", p.clearVeil)
             shader.setFloatUniform("convex", if (p.convex) 1f else 0f)
+            shader.setFloatUniform("lip", if (p.convex) GlassGeometry.convexLip(p.refract, p.bevel) else p.bevel)
         }
         host.getLocationInWindow(loc)
         shader.setFloatUniform("origin", (loc[0] + b.left).toFloat(), (loc[1] + b.top).toFloat())

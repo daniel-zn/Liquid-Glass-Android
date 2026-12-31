@@ -71,7 +71,10 @@ private:
 extern "C" JNIEXPORT void JNICALL
 Java_com_danielzn_liquidglass_blur_NativeGauss_blur(JNIEnv* env, jobject, jobject source, jobject result, jfloat sigma, jboolean linear) {
     Locked s(env, source, kRead), r(env, result, kWrite);
-    if (s.ok() && r.ok() && s.sameSize(r) && !glass::blur(s.image, r.image, sigma, linear)) {
+    if (!s.ok() || !r.ok()) return;
+    if (!glass::blurs_into(s.image, r.image)) {
+        fail(env, "java/lang/IllegalArgumentException", "The result must have the source's size, or that halved up to 4 times");
+    } else if (!glass::blur(s.image, r.image, sigma, linear)) {
         fail(env, "java/lang/OutOfMemoryError", "Blur rows");
     }
 }

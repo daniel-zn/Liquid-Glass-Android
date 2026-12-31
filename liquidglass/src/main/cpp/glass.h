@@ -15,8 +15,12 @@ struct Image {
 constexpr float kMinSigma = 0.25f;
 constexpr float kMaxSigma = 50.f;
 
-// Gaussian blur, edges clamped; `linear` averages in linear light. src and dst have one size and may be
-// one image. Returns false (dst untouched) only when the scratch rows cannot be allocated.
+// Whether `dst` has the size of `src`, or that halved n = 1..4 times: ceil(src / 2^n) on both sides.
+bool blurs_into(const Image& src, const Image& dst);
+
+// Gaussian blur, edges clamped; `linear` averages in linear light. dst has src's size and may be src, or is
+// smaller (blurs_into): the blur without the enlargement at its end, for a sigma of 1.5 to 3 pixels of dst.
+// Returns false (dst untouched) only when the scratch rows cannot be allocated.
 bool blur(const Image& src, const Image& dst, float sigma, bool linear);
 
 // Fills `map` with the displacement field of a DisplacementMode: R/G = 128 + 255 * d, |d| <= 0.498,

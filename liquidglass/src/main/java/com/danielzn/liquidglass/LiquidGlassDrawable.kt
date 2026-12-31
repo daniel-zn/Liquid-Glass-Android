@@ -170,6 +170,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
 
     override fun draw(canvas: Canvas) {
         if (glassCapturing) return
+        redrawPending = false
         val h = host
         preparing = true
         try {
@@ -222,9 +223,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
         if (!renderer.isAvailable) return false
         val b = bounds
         val p = currentParams(b.width(), b.height(), h.resources.displayMetrics.density)
-        // An outward lip samples past the shape by about its thickness; the recording has to include that.
-        val reach = if (p.outward) p.refract * 1.2f else 0f
-        return renderer.draw(canvas, h, this, b.left, b.top, b.width(), b.height(), p, GlassGeometry.lensMargin(p.blurRadius, reach))
+        return renderer.draw(canvas, h, this, b.left, b.top, b.width(), b.height(), p, GlassGeometry.lensMargin(p.blurRadius, GlassGeometry.reach(p)))
     }
 
     private val windowLoc = IntArray(2)
@@ -345,9 +344,18 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
 
     private fun rememberPosition(h: View) = position(h, lastPosition)
 
+    /**
+     * The redraw asked for hasn't come yet. Glass scrolled out of its container isn't drawn at all: asking again
+     * at every frame would keep the window drawing for ever, and once is enough to be drawn when it is back.
+     */
+    private var redrawPending = false
+
     private fun checkMoved(h: View) {
+        if (redrawPending) return
         position(h, nowPosition)
-        if (!nowPosition.contentEquals(lastPosition) || viewsChanged(h)) invalidateSelf()
+        if (nowPosition.contentEquals(lastPosition) && !viewsChanged(h)) return
+        redrawPending = true
+        invalidateSelf()
     }
 
     /** The source got, lost, showed or hid a view behind the glass. */

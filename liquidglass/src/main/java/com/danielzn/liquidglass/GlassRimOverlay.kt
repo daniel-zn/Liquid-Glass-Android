@@ -419,7 +419,6 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
 
     private class Target(val surface: Surface, val egl: EGLSurface) {
         var drawnVersion = -1
-        var drawnEmpty = false
     }
 
     private val targets = HashMap<GlassRimOverlay, Target>()
@@ -455,15 +454,8 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         }
         val v = o.version
         val panes = o.panes
-        // Waiting for a first picture (re-armed after a hand-back): always draw, so the callback comes.
-        val waiting = !o.firstFrameSeen
-        if (panes.isEmpty()) {
-            if (t.drawnEmpty && t.drawnVersion == v && !waiting) return false
-        } else if ((!newFrame || o.frozen || (newFrame && o.videoIntervalMs > 0 &&
-                SystemClock.elapsedRealtime() - o.lastPresentMs < o.videoIntervalMs)) &&
-            t.drawnVersion == v && !waiting) {
-            return false
-        }
+        val newVideo = newFrame && panes.isNotEmpty() && !o.frozen
+        if (!due(!o.firstFrameSeen, t.drawnVersion != v, newVideo, SystemClock.elapsedRealtime() - o.lastPresentMs, o.videoIntervalMs)) return false
         val t0 = SystemClock.elapsedRealtimeNanos()
         EGL14.eglMakeCurrent(display, t.egl, t.egl, context)
         if (program == 0) build()
@@ -480,7 +472,6 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         if (t.drawnVersion != v) prune()
         o.lastPresentMs = SystemClock.elapsedRealtime()
         t.drawnVersion = v
-        t.drawnEmpty = panes.isEmpty()
         val ms = (SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
         o.frames++
         o.meanMs += (ms - o.meanMs) / o.frames
@@ -664,6 +655,7 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
             GLES20.glUniform1f(u("clearInterior"), if (p.clearInterior) 1f else 0f)
             GLES20.glUniform1f(u("clearVeil"), p.clearVeil)
             GLES20.glUniform1f(u("convex"), if (p.convex) 1f else 0f)
+            GLES20.glUniform1f(u("lip"), if (p.convex) GlassGeometry.convexLip(p.refract, p.bevel) else p.bevel)
             GLES20.glUniform1f(u("alpha"), pane.alpha)
             val x0 = pane.x / sw * 2f - 1f
             val x1 = (pane.x + pane.w) / sw * 2f - 1f
@@ -720,7 +712,15 @@ internal class GlassRimRenderer(private val display: EGLDisplay, private val con
         loc.clear()
     }
 
-    private companion object {
+    internal companion object {
+        /**
+         * Whether a layer has to be drawn: its panes [changed]; or a [newVideo] picture shows in it, [intervalMs]
+         * after the last; or it is [waiting] for its first picture (also re-armed after a hand-back), whose
+         * callback only comes with a drawn one.
+         */
+        fun due(waiting: Boolean, changed: Boolean, newVideo: Boolean, sinceMs: Long, intervalMs: Int): Boolean =
+            waiting || changed || (newVideo && sinceMs >= intervalMs)
+
         val SLOT_TEX = slotNames("Tex")
         val SLOT_ON = slotNames("On")
         val SLOT_RECT = slotNames("Rect")

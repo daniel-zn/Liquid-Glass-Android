@@ -105,10 +105,19 @@ internal object GlassGeometry {
     fun scaledBlurRadius(radius: Float, scale: Float): Float =
         if (scale >= 1f) radius else max((effectSigma(radius) * scale - 0.5f) / 0.57735f, 0f) / scale
 
-    /** The smallest power of two scale at which a blur of [sigma] px is still at least 1.5 pixels wide. */
-    fun blurScale(sigma: Float): Float {
+    /** The smallest power of two scale that holds a picture blurred by [sigma] px: the blur is still 1.5 pixels wide. */
+    fun blurScale(sigma: Float): Float = halved(sigma, 3f)
+
+    /**
+     * The smallest power of two scale to draw a backdrop at that is blurred by [sigma] px afterwards. Drawn small,
+     * a hard edge lands up to half a pixel off and jumps by one while it scrolls. Under a blur of 6 of these
+     * pixels that is 0.2 / 6 of the edge's contrast; at [blurScale] it would be a visible flicker.
+     */
+    fun recordScale(sigma: Float): Float = halved(sigma, 12f)
+
+    private fun halved(sigma: Float, limit: Float): Float {
         var scale = 1f
-        while (scale > 1f / 16f && sigma * scale >= 3f) scale /= 2f
+        while (scale > 1f / 16f && sigma * scale >= limit) scale /= 2f
         return scale
     }
 
@@ -132,12 +141,30 @@ internal object GlassGeometry {
     }
 
     /**
+     * Depth from the edge (px) where a convex lip has all but stopped bending: further in [snellShift] is under
+     * a tenth of a pixel, so showing the picture as it is from there on leaves no seam. For small slopes the
+     * shift is at most thick * slope / 3; this solves that for 0.1.
+     */
+    fun convexLip(thick: Float, bevel: Float): Float {
+        if (thick <= 0f || bevel <= 0f) return 0f
+        return bevel * (1f - (0.15f * max(bevel, 1f) / (thick * thick)).pow(0.2f)).coerceAtLeast(0f)
+    }
+
+    /** How far past its shape a lens samples (px): 0 unless it samples outward. */
+    fun reach(p: GlassLensRenderer.LensParams): Float {
+        if (!p.outward) return 0f
+        if (!p.convex) return p.refract * (1f + p.dispersion) + p.rimSoft
+        val shift = snellShift(0f, p.refract, p.bevel)
+        return shift * (1f + p.dispersion * shift / max(p.refract, 1f)) + p.rimSoft
+    }
+
+    /**
      * Margin recorded around the pane (16 px steps). [reach] is how far an outward lip samples
      * past the shape; the blur also needs a few of its own radii.
      */
     fun lensMargin(blurRadius: Float, reach: Float = 0f): Int {
-        val need = max(max(blurRadius * 3f, reach + 8f), 32f)
-        return (((need.toInt() + 15) / 16) * 16).coerceAtLeast(32)
+        val need = ceil(max(max(blurRadius * 3f, reach + 8f), 32f)).toInt()
+        return (need + 15) / 16 * 16
     }
 
     /**

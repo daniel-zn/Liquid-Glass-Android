@@ -84,3 +84,4 @@ cropped_frames/
 
 # maintainer-local integrate patterns (never committed)
 .mercurius/*.local
+/verify/build

@@ -16,7 +16,7 @@ internal object RimShader {
             uniform float bevel; uniform float refractPx; uniform float falloff; uniform float refractDir;
             uniform float dispersion; uniform vec2 lightDir; uniform float specStrength; uniform float rimBandMax;
             uniform float satFactor; uniform float dimAmount; uniform float clearInterior; uniform float clearVeil;
-            uniform float convex;
+            uniform float convex; uniform float lip;
             uniform float alpha;
 
             float lensSDF(vec2 at) {
@@ -43,7 +43,6 @@ internal object RimShader {
                 float cov = clamp(0.5 - d / 1.5, 0.0, 1.0);
                 if (cov * alpha <= 0.004) return vec4(0.0);
                 float bandW = clamp(bevel * 0.3, 2.0, rimBandMax);
-                float lip = convex > 0.5 ? bevel * 0.55 : bevel;
                 bool interior = -d > max(lip, 3.0 + bandW) + 1.0;
                 if (interior && clearInterior > 0.5) {
                     float veil = clearVeil * cov * alpha;

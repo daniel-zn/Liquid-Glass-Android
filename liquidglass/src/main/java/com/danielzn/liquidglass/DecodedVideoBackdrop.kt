@@ -244,8 +244,8 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
     }
 
     /**
-     * The decoder gave no picture for [STALL_MS] (seen on a TV: started, fed, silent): it is released and a
-     * new one started at the clock. False: it is left alone (measuring the stall).
+     * A decoder that stalled ([FramePacer.stalled]) is released and a new one started at the clock. False: it
+     * is left alone (measuring the stall).
      */
     @Volatile var restartOnStall = true
     /** Decoders restarted after a stall (diagnostics; a check fails on stalls without restarts). */
@@ -497,29 +497,22 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
             // Setting up GL and the decoder takes a while (seconds on a slow device): start where the clock is
             // now, not where it was at open().
             seekToMs = position(SystemClock.uptimeMillis())
-            var lastShownMs = 0L
-            var lastCatchUpMs = 0L
-            var lastOutMs = SystemClock.uptimeMillis()
-            var warned = false
+            val pacer = FramePacer(SystemClock.uptimeMillis())
             while (session.open) {
                 val nowMs = SystemClock.uptimeMillis()
-                if (nowMs - lastOutMs > STALL_MS && !warned) {
+                if (pacer.stalled(nowMs)) {
                     stalls++
+                    Log.w(TAG, "decoder stall: no picture for ${FramePacer.STALL_MS} ms")
                     if (restartOnStall) {
-                        Log.w(TAG, "decoder stall: no picture for ${nowMs - lastOutMs} ms, restarting it")
                         try { codec?.stop() } catch (_: Exception) {}
                         codec?.release()
                         codec = createDecoder(mime).also { it.configure(fmt, surface, null, 0); it.start() }
                         seekToMs = position(nowMs)
                         inputDone = false
-                        lastOutMs = nowMs
                         // Every overlay waiting on a picture (another window's glass that opened meanwhile)
                         // takes the next one as a first picture again, and draws as soon as it arrives.
                         lastTakenMs = 0L
                         session.gl.post(redrawOverlays)
-                    } else {
-                        Log.w(TAG, "decoder stall: no picture for ${nowMs - lastOutMs} ms (left alone)")
-                        warned = true
                     }
                 }
                 val c = codec!!
@@ -547,10 +540,10 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
                 }
                 val oi = c.dequeueOutputBuffer(info, 5_000)
                 if (oi >= 0) {
-                    lastOutMs = SystemClock.uptimeMillis()
+                    pacer.onOutput(SystemClock.uptimeMillis())
                     val pts = info.presentationTimeUs / 1000
                     if (outputs++ == 0) Log.i(TAG, "first decoded frame at $pts ms (clock ${position(SystemClock.uptimeMillis())} ms)")
-                    // Show it when the clock reaches it; frames already more than 100 ms late are dropped.
+                    // Wait until the clock reaches it.
                     while (session.open && seekToMs < 0) {
                         val now = position(SystemClock.uptimeMillis())
                         val ahead = pts - now
@@ -559,16 +552,8 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
                     }
                     val wall = SystemClock.uptimeMillis()
                     val late = LoopClock.offset(position(wall), pts, durationMs)
-                    // Behind by more than 300 ms (a slow start, a busy device): jump ahead to the clock instead
-                    // of decoding through the backlog, at most once a second. A picture at least every 250 ms,
-                    // even a late one, so the glass never stalls on an old frame.
-                    if (late > 300 && wall - lastCatchUpMs > 1000) {
-                        lastCatchUpMs = wall
-                        seekToMs = LoopClock.wrap(position(wall) + 300, durationMs)
-                    }
-                    val show = late in -50..100 || (late > 100 && wall - lastShownMs > 250)
-                    if (show) lastShownMs = wall
-                    c.releaseOutputBuffer(oi, show)
+                    if (pacer.jump(late, wall)) seekToMs = LoopClock.wrap(position(wall) + 300, durationMs)
+                    c.releaseOutputBuffer(oi, pacer.show(late, wall))
                 }
             }
         } catch (e: Exception) {
@@ -595,6 +580,5 @@ class DecodedVideoBackdrop @JvmOverloads constructor(
 
     private companion object {
         const val TAG = "DecodedVideoBackdrop"
-        const val STALL_MS = 2500L
     }
 }

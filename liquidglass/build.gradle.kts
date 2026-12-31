@@ -47,7 +47,18 @@ android {
     }
 
     testOptions {
-        unitTests.isReturnDefaultValues = true
+        // Robolectric draws with the real Skia and HWUI code on the host (verify/INVARIANTS.md says what that covers)
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.systemProperty("robolectric.graphicsMode", "NATIVE")
+            it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+            // verify/host/build.sh: the native code for this machine; tests that need it are skipped without
+            providers.gradleProperty("hostNative").orNull?.let { dir ->
+                it.systemProperty("java.library.path", rootProject.file(dir).path)
+            }
+            it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+            it.maxHeapSize = "2g"
+        }
     }
 
     // JitPack / maven-publish：发布 release 变体并附带源码 jar
@@ -73,6 +84,10 @@ dependencies {
     compileOnly(libs.androidx.viewpager2)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.appcompat)
+    testImplementation(libs.material)
+    testImplementation(libs.androidx.viewpager2)
 }
 
 // JitPack 发布配置：

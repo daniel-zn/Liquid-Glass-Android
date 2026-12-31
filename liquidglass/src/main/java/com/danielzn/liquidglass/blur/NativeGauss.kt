@@ -12,7 +12,8 @@ object NativeGauss {
     }
 
     /**
-     * Gaussian blur with clamped edges. [result] has [source]'s size and may be [source] itself.
+     * Gaussian blur with clamped edges. [result] has [source]'s size and may be [source] itself, or is half,
+     * a quarter ... a sixteenth of it (rounded up): a blur of 1.5 to 3 of its pixels loses nothing there.
      *
      * @param sigma standard deviation in pixels: below 0.25 copies, above 50 blurs like 50
      * @param linear average in linear light (brighter highlights) instead of on the stored values

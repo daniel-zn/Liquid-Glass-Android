@@ -35,6 +35,7 @@ internal class HardwareBackdropBlur {
             uniform shader content;
             uniform shader dispMap;
             uniform float displacementScale;
+            uniform float2 size;
             uniform float3 channelOffsets;
 
             half4 main(float2 coord) {
@@ -46,9 +47,11 @@ internal class HardwareBackdropBlur {
                 if (bl > 0.001) {
                     dir = base / bl;
                 }
-                half r = content.eval(coord + base + dir * channelOffsets.x).r;
-                half g = content.eval(coord + base + dir * channelOffsets.y).g;
-                half b = content.eval(coord + base + dir * channelOffsets.z).b;
+                // 背景之外没有内容（读到的是透明黑），重复边缘像素，与 CPU 管线一致
+                float2 hi = size - 0.5;
+                half r = content.eval(clamp(coord + base + dir * channelOffsets.x, float2(0.5), hi)).r;
+                half g = content.eval(clamp(coord + base + dir * channelOffsets.y, float2(0.5), hi)).g;
+                half b = content.eval(clamp(coord + base + dir * channelOffsets.z, float2(0.5), hi)).b;
                 half a = content.eval(coord).a;
                 return half4(r, g, b, a);
             }
@@ -116,8 +119,8 @@ internal class HardwareBackdropBlur {
         val height = glassView.height
         if (width <= 0 || height <= 0) return false
 
-        // Blurred at the smallest scale the radius allows; the effect chain only blurs when that is 1
-        val scale = GlassGeometry.blurScale(GlassGeometry.effectSigma(blurRadius))
+        // Recorded and blurred as small as the radius allows; the effect chain only blurs when that is 1
+        val scale = GlassGeometry.recordScale(GlassGeometry.effectSigma(blurRadius))
         val chainBlur = if (scale < 1f) 0f else blurRadius
         if (!effectBuilt ||
             chainBlur != lastBlurRadius ||
@@ -209,6 +212,7 @@ internal class HardwareBackdropBlur {
             BitmapShader(params.displacementMap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         )
         shader.setFloatUniform("displacementScale", params.displacementScale)
+        shader.setFloatUniform("size", params.displacementMap.width.toFloat(), params.displacementMap.height.toFloat())
         shader.setFloatUniform(
             "channelOffsets",
             params.redOffset,

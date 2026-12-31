@@ -14,8 +14,8 @@ enum class DisplacementMode { STANDARD, POLAR, PROMINENT }
 
 /**
  * The classic pipeline (below API 31, dispersion, or a custom backdrop): the backdrop is drawn in software
- * at the smallest scale its blur allows, then blurred and refracted at that scale. Drawing [result] with
- * [scale] undone puts every backdrop pixel back where it was.
+ * at one scale, blurred down to a smaller one and refracted there. Drawing [result] with [scale] undone puts
+ * every backdrop pixel back where it was.
  *
  * What was computed last is keyed by value, so nothing has to be marked dirty: [render] redoes the pixel
  * work only when the captured pixels or a parameter really differ.
@@ -29,8 +29,13 @@ internal class CpuGlass {
 
     data class Dispersion(val thickness: Float, val factor: Float, val gain: Float) : Effect
 
-    /** Everything but the backdrop the result depends on. Lengths in view pixels. */
-    data class Look(val sigma: Float, val linear: Boolean, val effect: Effect?, val scale: Float)
+    /**
+     * Everything but the backdrop the result depends on. Lengths in view pixels. The backdrop is drawn at
+     * [captureScale]; [scale], that of the result, is the same or up to four times half of it.
+     */
+    data class Look(
+        val sigma: Float, val linear: Boolean, val effect: Effect?, val captureScale: Float, val scale: Float
+    )
 
     /** The last rendered glass; one of the bitmaps below, valid until the next [render] or [release]. */
     var result: Bitmap? = null
@@ -68,15 +73,15 @@ internal class CpuGlass {
         captureNs = 0L
         blurNs = 0L
         effectNs = 0L
-        val w = bufferSize(width, look.scale)
-        val h = bufferSize(height, look.scale)
+        val w = bufferSize(width, look.captureScale)
+        val h = bufferSize(height, look.captureScale)
         val old = backdrop
         var same = fresh && old != null && old.width == w && old.height == h
         if (!same) {
             val start = System.nanoTime()
             val target = fit(next, w, h)
             next = target
-            draw(target, look.scale, capture)
+            draw(target, look.captureScale, capture)
             same = old != null && target.sameAs(old)
             if (!same) {
                 backdrop = target
@@ -86,7 +91,7 @@ internal class CpuGlass {
         }
         if (same && look == this.look && result != null) return false
         this.look = look
-        result = process(backdrop!!, look, w, h)
+        result = process(backdrop!!, look, bufferSize(width, look.scale), bufferSize(height, look.scale))
         return true
     }
 
@@ -103,7 +108,7 @@ internal class CpuGlass {
     }
 
     private fun process(backdrop: Bitmap, look: Look, w: Int, h: Int): Bitmap {
-        val sigma = look.sigma * look.scale
+        val sigma = look.sigma * look.captureScale
         val effect = look.effect
         val blurs = sigma > MIN_SIGMA
         if (effect == null && !blurs) return backdrop

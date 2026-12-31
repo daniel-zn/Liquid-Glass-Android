@@ -171,7 +171,7 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun drawBlur(canvas: Canvas, backdrop: BackdropNode, source: View, radius: Float, mask: Paint) {
-        val scale = GlassGeometry.blurScale(GlassGeometry.effectSigma(radius))
+        val scale = GlassGeometry.recordScale(GlassGeometry.effectSigma(radius))
         backdrop.locate(this, source, 0, 0)
         backdrop.update(this, surface, source, width, height, 0, scale, GlassGeometry.scaledBlurRadius(radius, scale))
         backdrop.setNodeBlur(if (scale < 1f) 0f else radius)

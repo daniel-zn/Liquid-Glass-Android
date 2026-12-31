@@ -263,7 +263,6 @@ open class LiquidGlassView @JvmOverloads constructor(
         set(value) {
             if (field != value) {
                 field = value
-                updateLayerType()
                 updateSensorRegistration()
                 redraw()
             }
@@ -651,7 +650,6 @@ open class LiquidGlassView @JvmOverloads constructor(
         set(value) {
             if (field != value) {
                 field = value
-                updateLayerType()
                 updateSensorRegistration()
                 redraw()
             }
@@ -673,7 +671,6 @@ open class LiquidGlassView @JvmOverloads constructor(
                 field = v
                 // 钳制变化可能切换管线/滤镜：清掉 vibrancy 状态并重建效果链
                 updateSaturationFilter()
-                updateLayerType()
                 updateSensorRegistration()
                 redraw()
             }
@@ -713,8 +710,6 @@ open class LiquidGlassView @JvmOverloads constructor(
 
     init {
         setWillNotDraw(false)
-
-        updateLayerType()
 
         // XML 属性解析（README 承诺的 app:xxx 属性在此生效）
         attrs?.let { parseAttributes(context, it) }
@@ -883,16 +878,6 @@ open class LiquidGlassView @JvmOverloads constructor(
             effectiveApiLevel >= Build.VERSION_CODES.TIRAMISU && lensRenderer?.isAvailable != false
 
     /**
-     * The fallback pipelines blend their highlight with what they drew (screen, overlay, AGSL blend modes),
-     * which needs the view to be a layer of its own. The lens blends inside its shader: without the layer
-     * the view costs no offscreen buffer of its size.
-     */
-    private fun updateLayerType() {
-        val type = if (lensPathLikely()) View.LAYER_TYPE_NONE else View.LAYER_TYPE_HARDWARE
-        if (layerType != type) setLayerType(type, null)
-    }
-
-    /**
      * 更新阴影效果
      */
     private fun updateShadow() {
@@ -995,7 +980,7 @@ open class LiquidGlassView @JvmOverloads constructor(
         // ✅ API 31+ 旧 GPU 快速路径（模糊+饱和度，零拷贝）
         if (tryDrawHardwareBlur(canvas, calculatedBlurRadius)) {
             cpuGlass.releaseImages()
-            drawGlassTintOverlay(canvas)
+            drawTint(canvas)
             if (enableEdgeHighlight) {
                 drawEdgeHighlight(canvas, bounds)
             }
@@ -1015,38 +1000,8 @@ open class LiquidGlassView @JvmOverloads constructor(
             canvas.scale(unscale, unscale)
             canvas.drawBitmap(it, 0f, 0f, paint)
             canvas.restore()
-
-            // 自适应染色 / 材质染色（CPU 路径用覆盖层近似透镜管线的 tint）
-            // API 36+ 硬件画布：RuntimeXfermode 按局部亮度逐像素染色
-            // （与透镜管线同一条曲线），否则回退全局染色覆盖层
-            var perPixelTinted = false
-            if (material.adaptiveTint && enableAdaptiveTint &&
-                canvas.isHardwareAccelerated && GlassRuntimeEffects.isSupported &&
-                debugApiLevelCap >= Build.VERSION_CODES.BAKLAVA
-            ) {
-                if (!adaptiveTintBlenderTried) {
-                    adaptiveTintBlenderTried = true
-                    adaptiveTintBlender = GlassRuntimeEffects.createAdaptiveTintBlender()
-                }
-                val blender = adaptiveTintBlender
-                if (blender != null) {
-                    tintOverlayPaint.color = Color.WHITE
-                    tintOverlayPaint.xfermode = blender
-                    canvas.drawPath(clipPath, tintOverlayPaint)
-                    tintOverlayPaint.xfermode = null
-                    perPixelTinted = true
-                }
-            }
-            if (!perPixelTinted) {
-                val tint = currentTintColor()
-                if (Color.alpha(tint) > 0) {
-                    tintOverlayPaint.color = tint
-                    canvas.drawPath(clipPath, tintOverlayPaint)
-                }
-            }
-            drawGlassTintOverlay(canvas)
-
             canvas.restoreToCount(saveCount)
+            drawTint(canvas)
         }
 
         // ✅ 绘制边缘高光效果
@@ -1185,10 +1140,8 @@ open class LiquidGlassView @JvmOverloads constructor(
         val tx = if (tAmp > 0f) (touchX * 2f).toInt() / 2f else 0f
         val ty = if (tAmp > 0f) (touchY * 2f).toInt() / 2f else 0f
 
-        // 向外折射时录制区要盖住折射的最大采样距离（按压时多出的 60% 不算，越界由采样安全区兜底）
         val rimSoft = (edgeSoftness * 2f).toInt() / 2f
-        val blurScale = GlassGeometry.blurScale(GlassGeometry.effectSigma(radius))
-        val margin = GlassGeometry.lensMargin(radius, if (refractionOutward) refractEff + rimSoft else 0f)
+        val blurScale = GlassGeometry.recordScale(GlassGeometry.effectSigma(radius))
 
         // —— 染色：Regular + 自适应时改走着色器内逐像素染色；tint 固定传 0，
         // 避免亮度采样 tick 更新全局染色触发无意义的 effect 重建 ——
@@ -1221,23 +1174,41 @@ open class LiquidGlassView @JvmOverloads constructor(
             backdropScale = blurScale
         )
 
-        val ok = renderer.draw(canvas, this, params, margin)
+        // 向外折射时录制区要盖住折射的最大采样距离（按压时多出的 60% 不算，越界由采样安全区兜底）
+        val ok = renderer.draw(canvas, this, params, GlassGeometry.lensMargin(radius, GlassGeometry.reach(params)))
 
         if (ok) publishStats("GPU Lens", startNs)
-        else if (!renderer.isAvailable) post { updateLayerType() }
         return ok
     }
 
     /**
-     * 回退管线（旧 GPU / CPU）的本体染色覆盖层
+     * 回退管线（旧 GPU / CPU）的染色：自适应 / 材质染色，再叠本体染色
      *
      * 透镜着色器里的"吸收 + 散射"这里用同色平涂近似：色相与强度一致，
      * 暗部层次会比透镜管线平一些。
      */
-    private fun drawGlassTintOverlay(canvas: Canvas) {
-        val tint = effectiveGlassTint
-        if (Color.alpha(tint) == 0) return
-        tintOverlayPaint.color = tint
+    private fun drawTint(canvas: Canvas) {
+        // API 36+ 硬件画布：RuntimeXfermode 按局部亮度逐像素染色（与透镜管线同一条曲线），否则用全局染色
+        val adaptive = material.adaptiveTint && enableAdaptiveTint && canvas.isHardwareAccelerated &&
+            GlassRuntimeEffects.isSupported && debugApiLevelCap >= Build.VERSION_CODES.BAKLAVA
+        if (adaptive && !adaptiveTintBlenderTried) {
+            adaptiveTintBlenderTried = true
+            adaptiveTintBlender = GlassRuntimeEffects.createAdaptiveTintBlender()
+        }
+        val blender = if (adaptive) adaptiveTintBlender else null
+        if (blender != null) {
+            tintOverlayPaint.xfermode = blender
+            fill(canvas, Color.WHITE)
+            tintOverlayPaint.xfermode = null
+        } else {
+            fill(canvas, currentTintColor())
+        }
+        fill(canvas, effectiveGlassTint)
+    }
+
+    private fun fill(canvas: Canvas, color: Int) {
+        if (Color.alpha(color) == 0) return
+        tintOverlayPaint.color = color
         canvas.drawPath(clipPath, tintOverlayPaint)
     }
 
@@ -1430,7 +1401,6 @@ open class LiquidGlassView @JvmOverloads constructor(
      */
     fun setCustomBackdropCapture(capture: ((RectF) -> Bitmap?)?) {
         customBackdropCapture = capture
-        updateLayerType()
         invalidate()
     }
 
@@ -1481,7 +1451,7 @@ open class LiquidGlassView @JvmOverloads constructor(
 
     private fun cpuLook(blurRadius: Float): CpuGlass.Look {
         val sigma = if (enableBackdropBlur) CpuGlass.sigma(blurRadius) else 0f
-        var scale = min(globalDownsampleFactor, GlassGeometry.blurScale(sigma))
+        var scale = min(globalDownsampleFactor, GlassGeometry.recordScale(sigma))
         val effect = when {
             enableChromaticDispersion -> {
                 scale = min(scale, dispersionDownsample)
@@ -1498,7 +1468,7 @@ open class LiquidGlassView @JvmOverloads constructor(
             }
             else -> null
         }
-        return CpuGlass.Look(sigma, highQualityBlur, effect, scale)
+        return CpuGlass.Look(sigma, highQualityBlur, effect, scale, scale * GlassGeometry.blurScale(sigma * scale))
     }
 
     /** [displacementScale] as drawn: half over a light backdrop. */

@@ -194,6 +194,27 @@ int main(int argc, char** argv) {
         const double rms = std::sqrt(sum / count);
         CHECK(worst <= (sigma < 3 ? 2 : 7) && rms <= (sigma < 3 ? 0.6 : 2.5), "%dx%d sigma %g linear %d: rms %g, worst %g levels", p.w, p.h, sigma, linear, rms, worst);
     });
+    property("blurred to a smaller image and enlarged is the blur at full size", n, [] {
+        const float sigma = pickf(3.f, 40.f);
+        int shift = 0;
+        while (shift < 4 && sigma >= 3.f * (1 << shift)) ++shift;
+        const int f = 1 << shift;
+        Picture src = random_picture(size(), size()), small((src.w + f - 1) / f, (src.h + f - 1) / f);
+        CHECK(glass::blurs_into(src.image(), small.image()), "%dx%d / %d", src.w, src.h, f);
+        const bool one = small.w == src.w && small.h == src.h;  // 1x1: not known to be smaller
+        glass::blur(src.image(), small.image(), sigma, false);
+        Picture full = blurred(src, sigma, false);
+        for (int y = 0; y < src.h && !one; ++y) for (int x = 0; x < src.w; ++x) for (int c = 0; c < 4; ++c) {
+            const float u = (x + 0.5f) / f - 0.5f, v = (y + 0.5f) / f - 0.5f;
+            const int i = static_cast<int>(std::floor(u)), j = static_cast<int>(std::floor(v));
+            auto s = [&](int a, int b) { return float(small.at(std::clamp(a, 0, small.w - 1), std::clamp(b, 0, small.h - 1))[c]); };
+            const float p = u - i, q = v - j;
+            const float want = (s(i, j) * (1 - p) + s(i + 1, j) * p) * (1 - q) + (s(i, j + 1) * (1 - p) + s(i + 1, j + 1) * p) * q;
+            CHECK(std::fabs(want - full.at(x, y)[c]) <= 1.6f, "sigma %.2f %dx%d (%d, %d) %.1f %d", sigma, src.w, src.h, x, y, want, full.at(x, y)[c]);
+        }
+        CHECK(small.intact() && full.intact(), "wrote outside");
+    });
+
     property("blur mirrors with the picture (sigma < 3, where no grid is laid over it)", n, [] {
         Picture p = random_picture(size(), size()), m(p.w, p.h);
         m.each([&](int x, int y, uint8_t* q) { std::copy_n(p.at(p.w - 1 - x, p.h - 1 - y), 4, q); });

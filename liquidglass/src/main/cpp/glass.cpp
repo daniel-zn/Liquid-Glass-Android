@@ -131,7 +131,7 @@ public:
     bool ok() const { return mem_ != nullptr; }
 
     void run() {
-        if (shift_ == 0) {
+        if (shift_ == 0 || dst_.w < src_.w || dst_.h < src_.h) {
             for (int y = 0; y < h_; ++y) {
                 const uint16_t* __restrict r = filtered(y, rows_[0]);
                 uint8_t* __restrict out = dst_.row(y);
@@ -292,7 +292,7 @@ private:
 
     // Averaging colour in linear light but alpha as is can lift a colour above its alpha
     void clamp_to_alpha(uint8_t* row) const {
-        for (int x = 0; x < src_.w; ++x, row += 4) {
+        for (int x = 0; x < dst_.w; ++x, row += 4) {
             for (int c = 0; c < 3; ++c) row[c] = min(row[c], row[3]);
         }
     }
@@ -413,19 +413,36 @@ void map_gain(int mode, const float* __restrict x, float y, float* __restrict ga
 
 }  // namespace
 
+static bool halved(const Image& src, const Image& dst, int n) {
+    const int up = (1 << n) - 1;
+    return dst.w == (src.w + up) >> n && dst.h == (src.h + up) >> n;
+}
+
+bool blurs_into(const Image& src, const Image& dst) {
+    for (int n = 0; n <= kMaxShift; ++n) if (halved(src, dst, n)) return true;
+    return false;
+}
+
 bool blur(const Image& src, const Image& dst, float sigma, bool linear) {
     sigma = sane(sigma, kMaxSigma);
-    if (sigma <= kMinSigma) {
+    const bool full = halved(src, dst, 0);
+    if (full && sigma <= kMinSigma) {
         for (int y = 0; y < src.h && src.px != dst.px; ++y) std::memcpy(dst.row(y), src.row(y), src.w * 4);
         return true;
     }
     int shift = 0;
     while (shift < kMaxShift && sigma >= 3.f * (1 << shift)) ++shift;
+    // A smaller result decides, unless the size leaves it open: 3 pixels halve to 1 twice as well as three times
+    if (!full && !halved(src, dst, shift)) {
+        for (shift = 1; shift <= kMaxShift && !halved(src, dst, shift);) ++shift;
+        if (shift > kMaxShift) return true;
+    }
     const float f = static_cast<float>(1 << shift);
     // Averaging f pixels and interpolating back already blur by (f^2 - 1) / 12 and about f^2 / 6
     float variance = sigma * sigma;
     if (shift) variance -= (f * f - 1.f) / 12.f + (f * f) / 6.f;
-    RowBlur rows(src, dst, shift, make_kernel(variance / (f * f)), linear ? &light_tables() : nullptr);
+    variance = max(variance / (f * f), kMinSigma * kMinSigma);
+    RowBlur rows(src, dst, shift, make_kernel(variance), linear ? &light_tables() : nullptr);
     if (!rows.ok()) return false;
     rows.run();
     return true;
