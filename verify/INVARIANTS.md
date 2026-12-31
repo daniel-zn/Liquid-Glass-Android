@@ -43,8 +43,9 @@ the ways once more (`paths.cpp` shows 22 for `most` = 4). Two kinds of glass sho
 
 **Coming to rest.** Glass counts before a frame, but how much lies behind it is only final once all of that is drawn. So
 a recording that is new or changes a count asks for one more frame, in which the glass in front of it counts again. This ends,
-since a count that stays the same asks for nothing. The same goes for glass that comes back into its container: glass in
-front of it that is asked first counts it one frame late, and `most²` doesn't bound that single frame (V `recordingsEnd…`; `paths.cpp` needs at most 3 frames for 5 panes).
+since a count that stays the same asks for nothing (V `recordingsEnd…`; `paths.cpp` needs at most 3 frames for 5 panes).
+The same goes for glass that comes back into its container. Glass in front of it that is asked first counts it one frame
+late, and `most²` doesn't bound that single frame.
 
 ## Pixels on the CPU (`glass.cpp`)
 
