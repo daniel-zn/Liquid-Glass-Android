@@ -74,6 +74,26 @@ class ViewTreePropertiesTest {
         return containers
     }
 
+    /** Was: a drawable whose source is its own host crashed ("Recording currently in progress"). */
+    @Test
+    fun glassMayNameItsOwnViewOrOneInsideItAsItsSource() {
+        for (inside in listOf(false, true)) for (cap in listOf(0, 31)) {
+            val s = Stage(240, 300)
+            val pane = FrameLayout(s.activity)
+            val child = FrameLayout(s.activity)
+            pane.background = LiquidGlassDrawable(10f, GlassLook(blurRadius = 4f)).apply { backdropSource = if (inside) child else pane }
+            s.add(pane, 40, 40, 150, 150)
+            s.add(child, 10, 10, 110, 110, pane)
+            s.add(LiquidGlassView(s.activity).apply { if (cap > 0) debugApiLevelCap = cap }, 10, 10, 60, 60, child)
+            val first = s.shot()
+            if (!inside) {
+                (pane.background as LiquidGlassDrawable).backdropSource = null
+                assertEquals("as if there were none", 0, first.difference(s.shot()))
+            }
+            Stage.closeLast()
+        }
+    }
+
     /** Was: two glass views, the one behind brought to the front and pressed: the process crashed. */
     @Test
     fun noChangeOfTheTreeMakesRecordingsFormACircle() {

@@ -66,6 +66,18 @@ android {
     kotlinOptions {
         jvmTarget = "11"
     }
+    // As in :liquidglass
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.systemProperty("robolectric.graphicsMode", "NATIVE")
+            it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+            providers.gradleProperty("hostNative").orNull?.let { dir ->
+                it.systemProperty("java.library.path", rootProject.file(dir).path)
+            }
+            it.maxHeapSize = "2g"
+        }
+    }
 }
 
 dependencies {
@@ -77,6 +89,7 @@ dependencies {
     // 小部件场景的翻页背景 + LiquidGlassTabLayoutMediator（库里对 viewpager2 是 compileOnly）
     implementation(libs.androidx.viewpager2)
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
 }

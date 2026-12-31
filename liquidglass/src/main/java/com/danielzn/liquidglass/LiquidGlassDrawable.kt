@@ -52,7 +52,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
             invalidateSelf()
         }
 
-    /** The view drawn as the backdrop (null: the host's parent). */
+    /** The view drawn as the backdrop (null, or the host itself: the host's parent). */
     var backdropSource: View? = null
         set(value) {
             if (field === value) return
@@ -97,7 +97,7 @@ open class LiquidGlassDrawable @JvmOverloads constructor(
         }
 
     override val glassBackdropSource: View?
-        get() = backdropSource ?: host?.parent as? View
+        get() = backdropSource?.takeIf { it !== host } ?: host?.parent as? View
     override val glassUnderlay: BackdropUnderlay?
         get() = backdropUnderlay
     override var glassCapturing: Boolean = false
