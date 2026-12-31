@@ -74,13 +74,12 @@ internal class BackdropNode {
     /**
      * Brings the recording up to date for [width] x [height] pixels of glass at [offset] plus [margin] all
      * around. With [scale] < 1 it is made at that scale and blurred by [blur] (in full size pixels) there.
-     *
-     * @return whether anything was recorded
+     * [other]: of another node that the same glass draws, too.
      */
     fun update(
         hostView: View, surface: GlassSurface, source: View,
-        width: Int, height: Int, margin: Int, scale: Float, blur: Float
-    ): Boolean {
+        width: Int, height: Int, margin: Int, scale: Float, blur: Float, other: Contents? = null
+    ) {
         if (scale < 1f) setBlur(blur * scale)
         val underlay = surface.glassUnderlay
         val underlayVersion = underlay?.underlayVersion ?: 0
@@ -107,7 +106,7 @@ internal class BackdropNode {
             offset[0] == lastOffset[0] && offset[1] == lastOffset[1] &&
             width == lastWidth && height == lastHeight && margin == lastMargin && scale == lastScale &&
             underlay === lastUnderlay && underlayVersion == lastUnderlayVersion
-        ) return false
+        ) return
         recorded = true
         wasStale = stale
         stale = false
@@ -136,10 +135,10 @@ internal class BackdropNode {
         } else {
             node.record(w, h) { drawBackdrop(it, hostView, surface, source, panel, margin, scale) }
         }
+        if (other != null) contents.refersTo(other)
         contents.made(paths)
         // Glass in front counts before a frame. This is known only now, and might have been the last one for a while
         if (!there || Contents.counts != counts && contents.isSeen) hostView.postInvalidateOnAnimation()
-        return true
     }
 
     /**

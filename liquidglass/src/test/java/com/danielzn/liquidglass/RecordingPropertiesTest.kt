@@ -162,6 +162,21 @@ class RecordingPropertiesTest {
         }
     }
 
+    /** All other glass counts again what is behind it when a count changed, and only then. */
+    @Test
+    fun glassRecordedAgainAsItWasIsNotCountedAgain() {
+        for (kind in 0..3) {
+            val s = Stage()
+            val source = s.add(FrameLayout(s.activity).apply { setBackgroundColor(Color.RED) }, 0, 0, 300, 400)
+            s.add(glassOf(s, 0, source), 0, 0, 80, 80, source)
+            s.add(glassOf(s, kind, source), 20, 20, 120, 90, source)
+            repeat(4) { s.shot() }
+            val counts = Contents.counts
+            assertTrue("kind $kind", records { source.background = ColorDrawable(Color.GREEN); s.shot(); s.shot() } > 0)
+            assertEquals("kind $kind", counts, Contents.counts)
+        }
+    }
+
     /** The picture that the controls on a panel share has the panel's material in it, as it is and as large as it is. */
     @Test
     fun aControlShowsTheNewMaterialOfItsPanel() {
@@ -377,16 +392,22 @@ class RecordingPropertiesTest {
      */
     @Test
     fun glassFollowsEveryChangeAndLetsTheWindowRest() {
-        for (cap in listOf(Int.MAX_VALUE, 31, 28)) for (elsewhere in listOf(false, true)) {
+        for (cap in listOf(Int.MAX_VALUE, 31, 28, null)) for (elsewhere in listOf(false, true)) {
+            if (cap == null && elsewhere) continue  // a drawable has no enableDynamicBackground
             val s = Stage()
             val source = s.add(FrameLayout(s.activity), 0, 0, 300, 400)
             val content = s.add(Painted(s, Color.RED, false), 0, 0, 600, 800, source)
-            val glass = LiquidGlassView(s.activity).apply {
+            val glass = if (cap == null) FrameLayout(s.activity).apply {
+                background = LiquidGlassDrawable(10f, GlassLook(blurRadius = 0f)).apply { backdropSource = source }
+            } else LiquidGlassView(s.activity).apply {
                 debugApiLevelCap = cap; enableChromaticAberration = false; blurAmount = 0f
                 enableDynamicBackground = true
                 backdropSource = source
             }
-            val box = FrameLayout(s.activity)
+            var drawsChildren = true
+            val box = object : FrameLayout(s.activity) {
+                override fun dispatchDraw(canvas: Canvas) { if (drawsChildren) super.dispatchDraw(canvas) }
+            }
             box.addView(glass, FrameLayout.LayoutParams(100, 100))
             val dialog = if (elsewhere) Dialog(s.activity, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen).apply {
                 setContentView(FrameLayout(context).apply { addView(box, FrameLayout.LayoutParams(200, 200)) }); show()
@@ -424,6 +445,14 @@ class RecordingPropertiesTest {
             follows("a view moved in the source") { content.translationX = -20f }
             follows("the glass moved") { box.translationY = 40f }
             follows("the glass laid out elsewhere") { glass.offsetLeftAndRight(10) }
+            // It isn't drawn there, and asking for that at every frame would never end
+            follows("the glass outside of its container") { glass.offsetLeftAndRight(500) }
+            follows("the glass moved there") { glass.offsetLeftAndRight(10); box.invalidate() }
+            follows("the glass inside again") { glass.offsetLeftAndRight(-510) }
+            follows("the glass not drawn by its container") { drawsChildren = false; glass.offsetLeftAndRight(10); box.invalidate() }
+            follows("the glass drawn again") { drawsChildren = true; glass.offsetLeftAndRight(-10); box.invalidate() }
+            follows("the glass without a width") { glass.right = glass.left; box.translationY = 30f }
+            follows("the glass with a width") { glass.right = glass.left + 100; box.translationY = 40f }
             if (dialog == null) {
                 assertTrue("$what: " + "%08x".format(s.shot()[70, 110]), s.shot()[70, 110].let { Color.green(it) > 150 && Color.red(it) < 100 })
                 Painted(s, Color.RED, false).let { s.add(it, 0, 0, 600, 800, source) }
@@ -433,6 +462,21 @@ class RecordingPropertiesTest {
             dialog?.dismiss()
             Stage.closeLast()
         }
+    }
+
+    /** What isn't drawn stays changed. */
+    @Test
+    fun aChangeIsAskedForOnceUntilItIsDrawn() {
+        val s = Stage()
+        var redraws = 0
+        val watch = RedrawWatch({ true }, { redraws++ })
+        watch.start(s.add(View(s.activity), 0, 0, 100, 100))
+        for (n in 1..3) {
+            repeat(5) { watch.onPreDraw() }
+            assertEquals(n, redraws)
+            watch.onDrawn()
+        }
+        watch.stop()
     }
 
     /** The source's own background, which the recording refers to by its node, may come, go and be replaced. */

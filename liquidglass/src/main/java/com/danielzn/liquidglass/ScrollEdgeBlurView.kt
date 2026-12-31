@@ -190,22 +190,21 @@ class ScrollEdgeBlurView @JvmOverloads constructor(
         val w = (weak as? BackdropNode) ?: BackdropNode().also { weak = it }
         val s = (strong as? BackdropNode) ?: BackdropNode().also { strong = it }
         drawBlur(canvas, w, source, maxBlurRadius * 0.35f, maskPaintWide)
-        if (drawBlur(canvas, s, source, maxBlurRadius, maskPaintNarrow)) s.contents.refersTo(w.contents)
+        drawBlur(canvas, s, source, maxBlurRadius, maskPaintNarrow, w.contents)
         blurred = true
         return true
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
-    private fun drawBlur(canvas: Canvas, backdrop: BackdropNode, source: View, radius: Float, mask: Paint): Boolean {
+    private fun drawBlur(canvas: Canvas, backdrop: BackdropNode, source: View, radius: Float, mask: Paint, other: Contents? = null) {
         val scale = GlassGeometry.recordScale(GlassGeometry.effectSigma(radius))
         backdrop.locate(this, source, 0, 0)
-        val recorded = backdrop.update(this, surface, source, width, height, 0, scale, GlassGeometry.scaledBlurRadius(radius, scale))
+        backdrop.update(this, surface, source, width, height, 0, scale, GlassGeometry.scaledBlurRadius(radius, scale), other)
         backdrop.setNodeBlur(if (scale < 1f) 0f else radius)
         val save = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
         backdrop.draw(canvas, 0, 0)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), mask)
         canvas.restoreToCount(save)
-        return recorded
     }
 
     private fun rebuildGradients(w: Float, h: Float) {

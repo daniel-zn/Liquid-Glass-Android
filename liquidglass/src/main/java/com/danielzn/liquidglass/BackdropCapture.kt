@@ -76,7 +76,8 @@ internal class BackdropCapture {
          */
         fun isPlain(source: View, glass: View): Boolean = !isDrawn(source) || isAfter(source, glass)
 
-        private fun isDrawn(view: View): Boolean {
+        /** Whether the window draws [view]. */
+        fun isDrawn(view: View): Boolean {
             if (!view.isShown) return false
             var v = view
             while (true) {

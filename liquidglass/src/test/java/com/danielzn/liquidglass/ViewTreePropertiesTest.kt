@@ -139,14 +139,18 @@ class ViewTreePropertiesTest {
     /** Controls on a panel share its backdrop: what changes in it far away from one of them concerns that one, too. */
     @Test
     fun aControlNoticesWhatChangesAnywhereInTheSharedBackdrop() {
-        val s = Stage(240, 300)
-        val far = s.add(LiquidGlassView(s.activity).apply { backdropSource = s.root }, 10, 10, 100, 60)
-        val panel = s.add(FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f).apply { backdropSource = s.root } }, 10, 40, 200, 240)
-        s.add(LiquidGlassView(s.activity).apply { backdropSource = s.root }, 100, 170, 60, 40, panel)
-        s.shot()
-        far.bringToFront()
-        far.offsetTopAndBottom(20)
-        repeat(3) { s.shot() }
+        for (paints in listOf(true, false)) {  // a source that draws nothing itself isn't followed for its own sake
+            val s = Stage(240, 300)
+            val source = s.add(FrameLayout(s.activity), 0, 0, 240, 300)
+            if (paints) source.setBackgroundColor(Color.RED)
+            val far = s.add(LiquidGlassView(s.activity).apply { backdropSource = source }, 10, 10, 100, 60, source)
+            val panel = s.add(FrameLayout(s.activity).apply { background = LiquidGlassDrawable(10f).apply { backdropSource = source } }, 10, 40, 200, 240, source)
+            s.add(LiquidGlassView(s.activity).apply { backdropSource = source }, 100, 170, 60, 40, panel)
+            repeat(3) { s.shot() }
+            far.bringToFront()
+            far.offsetTopAndBottom(20)
+            repeat(3) { s.shot() }
+        }
     }
 
     /** Was: two glass views, the one behind brought to the front and pressed: the process crashed. */
@@ -222,11 +226,21 @@ class ViewTreePropertiesTest {
         val box = FrameLayout(s.activity)
         s.root.addView(box, 1, FrameLayout.LayoutParams(300, 20))
         val more = List(3) { s.add(pane(s), 40 * it, 0, 10, 20, box) }  // not over each other
-        for (visibility in listOf(View.VISIBLE, View.INVISIBLE)) {
-            more.forEach { it.visibility = visibility }
+        fun check(change: String, expected: Int) {
             repeat(8) { s.shot() }
-            assertEquals(if (visibility == View.VISIBLE) 1 else 2, ways(front.recording!!))
+            assertEquals(change, expected, ways(front.recording!!))
         }
+        check("there", 1)
+        more.forEach { it.visibility = View.INVISIBLE }
+        check("hidden", 2)
+        more.forEach { it.visibility = View.VISIBLE }
+        check("shown", 1)
+        more.forEach { it.offsetTopAndBottom(50) }
+        check("outside of the container", 2)
+        more.forEach { it.offsetTopAndBottom(-50) }
+        check("inside again", 1)
+        box.visibility = View.INVISIBLE
+        check("all hidden", 2)
         assertEquals(0, before.difference(s.shot()))
     }
 
@@ -276,7 +290,7 @@ class ViewTreePropertiesTest {
      */
     @Test
     fun aFrameNeverGoesTooOftenThroughTheSameGlass() {
-        val found = listOf(50219, 50347, 60109, 60227, 60261, 60451)  // each of these went wrong once
+        val found = listOf(50219, 50347, 60109, 60227, 60261, 60451, 70105, 70251, 70440)  // each of these went wrong once
         for (seed in (300 until 312) + found) {
             val random = Random(seed)
             val s = Stage(240, 300)
@@ -288,7 +302,7 @@ class ViewTreePropertiesTest {
                 val panel = surface(v)?.glassBackdropSource?.let { SharedBackdrop.anchorFor(v, it) }
                 return (1 + (panel?.let { recordings(it) } ?: 0)) * if (v is ScrollEdgeBlurView) 2 else 1
             }
-            fun check(what: String, limit: (Int) -> Int) = all(s.root).filter { it.isShown }.forEach { v ->
+            fun check(what: String, limit: (Int) -> Int) = all(s.root).filter(BackdropCapture::isDrawn).forEach { v ->
                 val n = ways(surface(v)?.recording ?: return@forEach)
                 val most = limit(recordings(v))
                 assertTrue("seed $seed, $what: $n ways to ${v.javaClass.simpleName}, most $most", n <= most)

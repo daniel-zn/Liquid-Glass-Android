@@ -43,7 +43,8 @@ the ways once more (`paths.cpp` shows 22 for `most` = 4). Two kinds of glass sho
 
 **Coming to rest.** Glass counts before a frame, but how much lies behind it is only final once all of that is drawn. So
 a recording that is new or changes a count asks for one more frame, in which the glass in front of it counts again. This ends,
-since a count that stays the same asks for nothing (V `recordingsEnd…`; `paths.cpp` needs at most 3 frames for 5 panes).
+since a count that stays the same asks for nothing. The same goes for glass that comes back into its container: glass in
+front of it that is asked first counts it one frame late, and `most²` doesn't bound that single frame (V `recordingsEnd…`; `paths.cpp` needs at most 3 frames for 5 panes).
 
 ## Pixels on the CPU (`glass.cpp`)
 
@@ -87,7 +88,8 @@ Each is a test now, named after what should hold.
 | Twelve blurred panes over each other: every blur ran again for each pane in front of it | R `glassIsALayer…` |
 | Glass came behind a pane that was to be redrawn anyway: glass in front of that one was still drawn for the old count when the window came to rest, or stayed out though there was room | V `whatMovesFarBehind…` |
 | A panel came to rest with a translation: its controls showed the panel's material as far off as the panel had moved | R `controlsOfASlidingPanel…` |
-| Glass that lies outside of its parent, where the window doesn't draw it, was counted; glass that came back from there wasn't | V `aFrameNeverGoes…`, seeds 60109 to 60451 |
+| Glass that lies outside of its parent, where the window doesn't draw it, was counted; glass that came back from there wasn't | V `whatMovesFarBehind…`, `aFrameNeverGoes…` with the seeds from 60109 on |
+| Every recording of a `ScrollEdgeBlurView` made all other glass count again, and asked for one more frame, though nothing had changed | R `glassRecordedAgain…` |
 | Hidden views were counted as shown; one that moved onto a pane made that pane's count go round in circles | V `whatIsHidden…` |
 | Panes added one by one inside of recorded containers: the same | R `glassThatComesLater…` |
 | Rows scrolled under a bar stayed invisible in it | R `glassShowsWhatEntersItsArea` |
