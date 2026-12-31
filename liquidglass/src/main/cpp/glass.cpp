@@ -1,5 +1,7 @@
 #include "glass.h"
 
+#include <pthread.h>
+
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -89,7 +91,7 @@ inline uint8_t to_byte(uint16_t v) { return static_cast<uint8_t>((v + 64) >> 7);
 struct LightTables {
     uint16_t decode[256];   // sRGB byte -> linear 8.7
     uint16_t encode[4081];  // linear 8.7 >> 3 -> sRGB 8.7
-    LightTables() {
+    void fill() {
         for (int i = 0; i < 256; ++i) {
             const float c = i / 255.f;
             const float l = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
@@ -103,8 +105,11 @@ struct LightTables {
     }
 };
 
+// Made on first use. As a local static it would need the C++ runtime for its guard, which is ten times our own size.
 const LightTables& light_tables() {
-    static const LightTables tables;
+    static LightTables tables;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, [] { tables.fill(); });
     return tables;
 }
 
